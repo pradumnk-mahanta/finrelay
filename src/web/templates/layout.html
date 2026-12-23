@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{.Title}} — FinRelay</title>
+  <link rel="icon" type="image/png" href="/static/logo.png">
+  {{if .CSRFToken}}<meta name="csrf-token" content="{{.CSRFToken}}">{{end}}
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    {{if .AdminUser}}
+    <header class="topbar">
+      <a class="brand" href="/">
+        <img src="/static/logo.png" alt="" class="brand-logo" width="26" height="26">
+        <span>FinRelay</span>
+      </a>
+      <nav class="nav">
+        <a href="/" class="{{if eq .Nav "overview"}}active{{end}}">Overview</a>
+        <a href="/servers" class="{{if eq .Nav "servers"}}active{{end}}">Servers</a>
+        <a href="/users" class="{{if eq .Nav "users"}}active{{end}}">Users</a>
+        <a href="/settings" class="{{if eq .Nav "settings"}}active{{end}}">Settings</a>
+      </nav>
+      <div class="topbar-right">
+        <span class="muted small">{{.AdminUser}}</span>
+        <form method="post" action="/logout" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          <button type="submit" class="btn btn-ghost btn-sm">Sign Out</button>
+        </form>
+      </div>
+    </header>
+    {{end}}
+
+    <main class="main">
+      {{if .Flash}}<div class="alert alert-ok">{{.Flash}}</div>{{end}}
+      {{if .Error}}<div class="alert alert-err">{{.Error}}</div>{{end}}
+      {{template "content" .}}
+    </main>
+
+    <footer class="footer">
+      <span>FinRelay {{.Version}}</span>
+      <span>Delivery :{{.DeliveryPort}} • Admin :{{.AdminPort}}</span>
+    </footer>
+  </div>
+</body>
+</html>

@@ -1,0 +1,84 @@
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <h1>Overview</h1>
+    <p class="subtitle">Service health and live proxied playback activity.</p>
+  </div>
+  <span class="badge {{if eq .DBStatus "ok"}}ok{{else}}err{{end}}">DB: {{.DBStatus}}</span>
+</div>
+
+<section class="grid">
+  <div class="card stat">
+    <span class="label">Version</span>
+    <strong>{{.Version}}</strong>
+  </div>
+  <div class="card stat">
+    <span class="label">Delivery Port</span>
+    <strong>:{{.DeliveryPort}}</strong>
+  </div>
+  <div class="card stat">
+    <span class="label">Jellyfin Servers</span>
+    <strong>{{.ServerCount}}</strong>
+  </div>
+  <div class="card stat">
+    <span class="label">Users</span>
+    <strong>{{.UserCount}}</strong>
+  </div>
+</section>
+
+<section class="card" data-sessions-poll="5000">
+  <div class="card-head">
+    <h2>Active Playback Sessions</h2>
+    <span class="muted small" id="session-count">{{len .Sessions}} active</span>
+  </div>
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>User</th>
+          <th>Title</th>
+          <th>Mode</th>
+          <th>Progress</th>
+          <th>Elapsed</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody id="sessions-tbody">
+        {{if .Sessions}}
+          {{range .Sessions}}
+          <tr>
+            <td>{{.DisplayName}}</td>
+            <td>{{.Title}}</td>
+            <td><span class="badge {{if eq .DeliveryMode "proxied"}}ok{{else}}info{{end}}">{{.DeliveryMode}}</span></td>
+            <td>{{printf "%.1f" .ProgressPercent}}%</td>
+            <td>{{.ElapsedSeconds}}s</td>
+            <td>
+              {{if .InGraceWindow}}
+                <span class="badge warn">Grace Window</span>
+              {{else if .IsPaused}}
+                <span class="badge warn">Paused</span>
+              {{else if eq .Source "watch_state"}}
+                <span class="badge ok">Playing</span>
+              {{else}}
+                <span class="badge ok">Streaming ({{.ActiveConnections}})</span>
+              {{end}}
+            </td>
+          </tr>
+          {{end}}
+        {{else}}
+          <tr>
+            <td colspan="6" class="muted center">No active playback sessions.</td>
+          </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+{{if eq .ServerCount 0}}
+<section class="card notice">
+  <h2>Getting Started</h2>
+  <p>Add your first Jellyfin server under <a href="/servers">Servers</a>, then onboard users under <a href="/users">Users</a> to generate per-user Stremio manifest URLs for AIOStreams.</p>
+</section>
+{{end}}
+{{end}}
