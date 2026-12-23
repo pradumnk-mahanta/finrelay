@@ -1,0 +1,47 @@
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <h1>Global Settings</h1>
+    <p class="subtitle">Default behavior applied across Finrelay without restarting the container.</p>
+  </div>
+</div>
+
+<section class="card">
+  <form method="post" action="/settings" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <label class="field">
+      <span>Default Delivery Mode</span>
+      <select name="default_delivery_mode">
+        <option value="proxied" {{if eq .Settings.DefaultDeliveryMode "proxied"}}selected{{end}}>Proxied</option>
+        <option value="direct" {{if eq .Settings.DefaultDeliveryMode "direct"}}selected{{end}}>Direct</option>
+      </select>
+    </label>
+    <label class="field">
+      <span>Default Public Delivery Base URL (optional)</span>
+      <input type="url" name="default_delivery_base_url" value="{{.Settings.DefaultDeliveryBaseURL}}" placeholder="https://finrelay.example.com">
+      <span class="hint">Used for Proxied URLs when no per-user override is set. Leave blank to derive from request headers.</span>
+    </label>
+    <label class="field">
+      <span>Playback Heartbeat Interval (seconds)</span>
+      <input type="number" name="playback_heartbeat_seconds" min="1" max="300" value="{{.Settings.PlaybackHeartbeatSecond}}" required>
+    </label>
+    <label class="field">
+      <span>Playback Stop Grace Period (seconds)</span>
+      <input type="number" name="playback_stop_grace_seconds" min="0" max="600" value="{{.Settings.PlaybackStopGraceSecond}}" required>
+    </label>
+    <label class="field">
+      <span>Log Level Override</span>
+      <select name="log_level">
+        <option value="" {{if eq .Settings.LogLevel ""}}selected{{end}}>Use FINRELAY_LOG_LEVEL env</option>
+        <option value="debug" {{if eq .Settings.LogLevel "debug"}}selected{{end}}>debug</option>
+        <option value="info" {{if eq .Settings.LogLevel "info"}}selected{{end}}>info</option>
+        <option value="warn" {{if eq .Settings.LogLevel "warn"}}selected{{end}}>warn</option>
+        <option value="error" {{if eq .Settings.LogLevel "error"}}selected{{end}}>error</option>
+      </select>
+    </label>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Save Settings</button>
+    </div>
+  </form>
+</section>
+{{end}}

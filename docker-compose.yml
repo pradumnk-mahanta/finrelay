@@ -8,7 +8,7 @@ services:
       #   VERSION: "0.1.0"
     container_name: finrelay
     restart: unless-stopped
-    # Matches the 15s graceful shutdown window in cmd/finrelay/main.go so active
+    # Matches the 15s graceful shutdown window in main.go so active
     # playback Stopped reports finish before Docker sends SIGKILL.
     stop_grace_period: 20s
     security_opt:

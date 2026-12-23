@@ -1,0 +1,126 @@
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <h1>{{.EditUser.DisplayName}}</h1>
+    <p class="subtitle">Jellyfin user <strong>{{.EditUser.JellyfinUsername}}</strong> on {{.EditUser.ServerName}}.</p>
+  </div>
+  <a href="/users" class="btn btn-ghost btn-sm">Back to Users</a>
+</div>
+
+<section class="card">
+  <h2>Manifest URLs</h2>
+  <div class="url-box">
+    <span class="label">Internal / AIOStreams Manifest URL</span>
+    <div class="url-row">
+      <input type="text" readonly value="{{.EditUser.InternalManifestURL}}" id="edit-internal">
+      <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#edit-internal">Copy</button>
+    </div>
+  </div>
+  {{if .EditUser.PublicManifestURL}}
+  <div class="url-box">
+    <span class="label">Public Manifest URL</span>
+    <div class="url-row">
+      <input type="text" readonly value="{{.EditUser.PublicManifestURL}}" id="edit-public">
+      <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#edit-public">Copy</button>
+    </div>
+  </div>
+  {{end}}
+  <form method="post" action="/users/{{.EditUser.ID}}/rotate-token" class="inline-form mt" data-confirm="Rotate manifest token? The previous URL will immediately return 404.">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <button type="submit" class="btn btn-ghost btn-sm">Rotate Manifest Token</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Delivery &amp; Library Settings</h2>
+  <form method="post" action="/users/{{.EditUser.ID}}/update" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <label class="field">
+      <span>Display Name</span>
+      <input type="text" name="display_name" value="{{.EditUser.DisplayName}}" required>
+    </label>
+    <label class="field">
+      <span>Delivery Mode</span>
+      <select name="delivery_mode">
+        <option value="proxied" {{if eq .EditUser.DeliveryMode "proxied"}}selected{{end}}>Proxied — Full playback logging &amp; private credentials</option>
+        <option value="direct" {{if eq .EditUser.DeliveryMode "direct"}}selected{{end}}>Direct — Zero proxy bandwidth (direct Jellyfin URLs)</option>
+      </select>
+      <span class="hint">In Direct Mode, media bytes bypass Finrelay so progress heartbeats cannot be tracked.</span>
+    </label>
+    <label class="field">
+      <span>Stream Name Prefix (optional)</span>
+      <input type="text" name="stream_name_prefix" value="{{.EditUser.StreamNamePrefix}}" placeholder="Finrelay">
+    </label>
+    <label class="field">
+      <span>Delivery Base URL Override (optional)</span>
+      <input type="url" name="delivery_base_url_override" value="{{.EditUser.DeliveryBaseURLOverride}}" placeholder="https://finrelay.example.com">
+    </label>
+    <label class="field">
+      <span>Direct Jellyfin URL Override (optional)</span>
+      <input type="url" name="direct_jellyfin_url_override" value="{{.EditUser.DirectJellyfinURLOverride}}" placeholder="https://jf.example.com">
+    </label>
+    <div class="checkbox-row">
+      <label class="checkbox-field"><input type="checkbox" name="show_catalog" {{if .EditUser.ShowCatalog}}checked{{end}}><span>Show Discover/Home Catalogs</span></label>
+      <label class="checkbox-field"><input type="checkbox" name="enable_search" {{if .EditUser.EnableSearch}}checked{{end}}><span>Enable Search</span></label>
+      <label class="checkbox-field"><input type="checkbox" name="enable_subtitles" {{if .EditUser.EnableSubtitles}}checked{{end}}><span>Enable Subtitles</span></label>
+      <label class="checkbox-field"><input type="checkbox" name="enabled" {{if .EditUser.Enabled}}checked{{end}}><span>Enabled</span></label>
+    </div>
+
+    <div class="full-span">
+      <span class="label">Library Scope (leave all unchecked for all accessible libraries)</span>
+      {{if .AvailableLibs}}
+        <div class="checkbox-row mt-sm">
+          {{range .AvailableLibs}}
+          <label class="checkbox-field">
+            <input type="checkbox" name="allowed_library_ids" value="{{.ID}}" {{if index $.SelectedLibMap .ID}}checked{{end}}>
+            <span>{{.Name}} {{if .CollectionType}}({{.CollectionType}}){{end}}</span>
+          </label>
+          {{end}}
+        </div>
+      {{else}}
+        <p class="muted small">Could not load Jellyfin libraries right now (check server connectivity or re-authenticate below).</p>
+      {{end}}
+    </div>
+
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Save Settings</button>
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Built-In Stream &amp; Subtitle Lookup Tester</h2>
+  <p class="muted small mb">Preview the exact Stremio JSON streams and subtitles AIOStreams receives for this user.</p>
+  <div class="lookup-row">
+    <input type="text" id="lookup-id" placeholder="tt0133093 or tt0903747:1:1 or tmdb:603">
+    <select id="lookup-type">
+      <option value="movie">movie</option>
+      <option value="series">series</option>
+    </select>
+    <button type="button" class="btn btn-primary" data-lookup-user="{{.EditUser.ID}}">Test Lookup</button>
+  </div>
+  <pre class="code-out" id="lookup-output" hidden></pre>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <h2>Re-authenticate Jellyfin</h2>
+    <span class="badge {{if eq .EditUser.AuthStatus "active"}}ok{{else}}err{{end}}">{{.EditUser.AuthStatus}}</span>
+  </div>
+  <p class="muted small mb">Use this if the Jellyfin device/token was revoked or password changed.</p>
+  <form method="post" action="/users/{{.EditUser.ID}}/reauth" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <label class="field">
+      <span>Jellyfin Username</span>
+      <input type="text" name="jellyfin_username" value="{{.EditUser.JellyfinUsername}}" required>
+    </label>
+    <label class="field">
+      <span>Jellyfin Password</span>
+      <input type="password" name="jellyfin_password" required autocomplete="new-password">
+    </label>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-ghost">Re-authenticate</button>
+    </div>
+  </form>
+</section>
+{{end}}

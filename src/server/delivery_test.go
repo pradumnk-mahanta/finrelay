@@ -1,0 +1,381 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/pradumnk-mahanta/finrelay/src/jellyfin"
+	"github.com/pradumnk-mahanta/finrelay/src/resolver"
+	"github.com/pradumnk-mahanta/finrelay/src/store"
+	"github.com/pradumnk-mahanta/finrelay/src/stremio"
+)
+
+func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	var playingCalls atomic.Int32
+	var aliceAuthCalls atomic.Int32
+	var bobAuthCalls atomic.Int32
+
+	season1, ep1 := 1, 1
+	mockJF := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/Sessions/Playing") {
+			playingCalls.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if strings.Contains(auth, `Token="revoked-tok"`) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if strings.Contains(auth, `Token="alice-jf-token"`) {
+			aliceAuthCalls.Add(1)
+		} else if strings.Contains(auth, `Token="bob-jf-token"`) {
+			bobAuthCalls.Add(1)
+		} else {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/Items"):
+			parent := r.URL.Query().Get("ParentId")
+			pid := r.URL.Query().Get("AnyProviderIdEquals")
+			search := r.URL.Query().Get("SearchTerm")
+			switch {
+			case pid == "imdb.tt0133093" || pid == "tmdb.603":
+				_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{
+					Items: []jellyfin.Item{{ID: "jf-matrix", Name: "The Matrix", ProviderIDs: map[string]string{"Imdb": "tt0133093", "Tmdb": "603"}}},
+				})
+			case pid == "tvdb.81189" || pid == "imdb.tt0903747":
+				_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{
+					Items: []jellyfin.Item{{ID: "jf-bb", Name: "Breaking Bad", ProviderIDs: map[string]string{"Tvdb": "81189", "Imdb": "tt0903747"}}},
+				})
+			case parent == "lib-movies" && search == "Jack & Jill":
+				_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{
+					Items: []jellyfin.Item{{ID: "jf-jj", Name: "Jack & Jill", ProductionYear: 2011}},
+				})
+			case parent == "lib-movies":
+				_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{
+					Items: []jellyfin.Item{{
+						ID:                "jf-matrix",
+						Name:              "The Matrix",
+						ProductionYear:    1999,
+						Overview:          "Simulation thriller",
+						Genres:            []string{"Sci-Fi"},
+						CommunityRating:   8.7,
+						ImageTags:         map[string]string{"Primary": "img-tag-1"},
+						BackdropImageTags: []string{"bd-tag-1"},
+					}},
+				})
+			case parent == "lib-kids":
+				_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{
+					Items: []jellyfin.Item{{ID: "jf-toy", Name: "Toy Story", ProductionYear: 1995, ImageTags: map[string]string{"Primary": "toy-tag"}}},
+				})
+			default:
+				_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{Items: []jellyfin.Item{}})
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/Users/u-alice/Items/jf-matrix":
+			_ = json.NewEncoder(w).Encode(jellyfin.Item{
+				ID: "jf-matrix", Name: "The Matrix", ProductionYear: 1999,
+				PremiereDate: "1999-03-31T00:00:00Z", RunTimeTicks: 8160 * 10_000_000,
+				ImageTags: map[string]string{"Primary": "img-tag-1"},
+				People:    []jellyfin.Person{{Name: "Keanu Reeves", Type: "Actor"}, {Name: "Wachowskis", Type: "Director"}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/Users/u-alice/Items/jf-bb":
+			_ = json.NewEncoder(w).Encode(jellyfin.Item{
+				ID: "jf-bb", Name: "Breaking Bad", ProductionYear: 2008,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/Shows/jf-bb/Episodes":
+			_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{
+				Items: []jellyfin.Item{{
+					ID: "jf-bb-s1e1", Name: "Pilot", ParentIndexNumber: &season1, IndexNumber: &ep1,
+					Overview: "Walter starts cooking", PremiereDate: "2008-01-20",
+					ImageTags: map[string]string{"Primary": "ep1-tag"},
+				}},
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/PlaybackInfo"):
+			_ = json.NewEncoder(w).Encode(jellyfin.PlaybackInfo{
+				PlaySessionID: "ps-xyz",
+				MediaSources: []jellyfin.MediaSource{
+					{
+						ID: "ms-4k", Path: "/media/movies/The.Matrix.1999.2160p.DV.mkv",
+						Container: "mkv", Size: 40_000_000_000, Bitrate: 48_000_000,
+						MediaStreams: []jellyfin.MediaStream{
+							{Index: 0, Type: "Video", Codec: "hevc", Width: 3840, Height: 1600, VideoRangeType: "DOVI"},
+							{Index: 1, Type: "Audio", Codec: "truehd", Profile: "Dolby TrueHD + Dolby Atmos", Channels: 8, Language: "eng"},
+							{Index: 2, Type: "Subtitle", Codec: "subrip", Language: "en", IsForced: true},
+							{Index: 3, Type: "Subtitle", Codec: "webvtt", DisplayLanguage: "Spanish", IsHearingImpair: true},
+							{Index: 4, Type: "Subtitle", Codec: "pgssub", Language: "fre"}, // image sub filtered out
+						},
+					},
+					{
+						ID: "ms-1080p", Path: "/media/movies/The.Matrix.1999.1080p.mp4",
+						Container: "mp4", Size: 6_000_000_000, Bitrate: 7_500_000,
+						MediaStreams: []jellyfin.MediaStream{
+							{Index: 0, Type: "Video", Codec: "h264", Width: 1920, Height: 1080},
+							{Index: 1, Type: "Audio", Codec: "aac", Channels: 2, Language: "eng"},
+						},
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockJF.Close()
+
+	srv, err := st.CreateServer(ctx, store.ServerInput{
+		Name:        "Home",
+		InternalURL: mockJF.URL,
+		PublicURL:   "https://jf.public.example",
+		IsDefault:   true,
+	})
+	if err != nil {
+		t.Fatalf("CreateServer: %v", err)
+	}
+
+	alice, err := st.CreateUser(ctx, store.CreateUserInput{
+		ServerID: srv.ID, DisplayName: "Alice", JellyfinUsername: "alice",
+		JellyfinUserID: "u-alice", JellyfinAccessToken: "alice-jf-token",
+		DeliveryMode: store.DeliveryModeProxied, ShowCatalog: true,
+		EnableSearch: true, EnableSubtitles: true, AllowedLibraryIDs: []string{"lib-movies"},
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser alice: %v", err)
+	}
+	bob, err := st.CreateUser(ctx, store.CreateUserInput{
+		ServerID: srv.ID, DisplayName: "Bob", JellyfinUsername: "bob",
+		JellyfinUserID: "u-bob", JellyfinAccessToken: "bob-jf-token",
+		DeliveryMode: store.DeliveryModeDirect, ShowCatalog: false,
+		EnableSearch: true, EnableSubtitles: false, AllowedLibraryIDs: []string{"lib-kids"},
+		StreamNamePrefix: "BobJF", Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser bob: %v", err)
+	}
+
+	jfClient := jellyfin.NewClient("0.1.0-test", mockJF.Client())
+	res := resolver.New(jfClient, resolver.DefaultCacheTTL)
+	mux := NewDeliveryMux(st, jfClient, res, nil, logger, "0.1.0-test")
+
+	// 1. Dynamic manifests differ per user.
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/manifest.json", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice manifest = %d", rec.Code)
+	}
+	var aliceManifest stremio.Manifest
+	if err := json.Unmarshal(rec.Body.Bytes(), &aliceManifest); err != nil {
+		t.Fatalf("decode alice manifest: %v", err)
+	}
+	if aliceManifest.Name != "Finrelay (Alice)" || aliceManifest.Catalogs[0].Extra[0].IsRequired {
+		t.Fatalf("unexpected alice manifest: %+v", aliceManifest)
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+bob.ManifestToken+"/manifest.json", nil))
+	var bobManifest stremio.Manifest
+	_ = json.Unmarshal(rec.Body.Bytes(), &bobManifest)
+	if bobManifest.ID == aliceManifest.ID || !bobManifest.Catalogs[0].Extra[0].IsRequired {
+		t.Fatalf("bob manifest should be distinct with search isRequired=true: %+v", bobManifest)
+	}
+	for _, rName := range bobManifest.Resources {
+		if rName == "subtitles" {
+			t.Fatalf("bob manifest should omit subtitles resource")
+		}
+	}
+
+	// 2. Catalog isolation + encoded '&' search + proxied vs direct image URLs.
+	req := httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/catalog/movie/finrelay-movies.json", nil)
+	req.Host = "finrelay.internal:7000"
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice catalog = %d", rec.Code)
+	}
+	var cat stremio.CatalogResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &cat)
+	if len(cat.Metas) != 1 || cat.Metas[0].Name != "The Matrix" {
+		t.Fatalf("unexpected alice catalog: %+v", cat)
+	}
+	if !strings.HasPrefix(cat.Metas[0].Poster, "http://finrelay.internal:7000/"+alice.ManifestToken+"/proxy/image/jf-matrix/Primary") {
+		t.Fatalf("expected proxied poster URL, got %q", cat.Metas[0].Poster)
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/catalog/movie/finrelay-movies/search=Jack+%26+Jill.json", nil))
+	var searchCat stremio.CatalogResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &searchCat)
+	if len(searchCat.Metas) != 1 || searchCat.Metas[0].ID != "jf:jf-jj" {
+		t.Fatalf("encoded '&' search failed: %+v", searchCat)
+	}
+
+	// Bob has ShowCatalog=false: empty home catalog, non-empty search with direct Jellyfin image URL.
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+bob.ManifestToken+"/catalog/movie/finrelay-movies.json", nil))
+	_ = json.Unmarshal(rec.Body.Bytes(), &searchCat)
+	if len(searchCat.Metas) != 0 {
+		t.Fatalf("bob home catalog should be empty: %+v", searchCat)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+bob.ManifestToken+"/catalog/movie/finrelay-movies/search=toy.json", nil))
+	_ = json.Unmarshal(rec.Body.Bytes(), &searchCat)
+	if len(searchCat.Metas) != 1 || !strings.HasPrefix(searchCat.Metas[0].Poster, "https://jf.public.example/Items/jf-toy/Images/Primary") {
+		t.Fatalf("bob search expected direct JF image URL: %+v", searchCat)
+	}
+
+	// 3. Meta for movie (jf:) and series (tt -> episodes).
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/meta/movie/jf:jf-matrix.json", nil))
+	var metaResp stremio.MetaResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &metaResp)
+	if rec.Code != http.StatusOK || metaResp.Meta == nil || metaResp.Meta.Runtime != "136 min" || len(metaResp.Meta.Cast) != 1 {
+		t.Fatalf("alice movie meta mismatch: code=%d meta=%+v", rec.Code, metaResp.Meta)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/meta/series/tt0903747.json", nil))
+	_ = json.Unmarshal(rec.Body.Bytes(), &metaResp)
+	if rec.Code != http.StatusOK || metaResp.Meta == nil || metaResp.Meta.ID != "tt0903747" || len(metaResp.Meta.Videos) != 1 {
+		t.Fatalf("alice series meta mismatch: code=%d meta=%+v", rec.Code, metaResp.Meta)
+	}
+
+	// 4. Streams: all MediaSources, Proxied secret-free vs Direct per-user token, %3A encoding, X-Forwarded-*.
+	streamReq := httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/stream/movie/tmdb%3A603.json", nil)
+	streamReq.Header.Set("X-Forwarded-Proto", "https")
+	streamReq.Header.Set("X-Forwarded-Host", "finrelay.example.com")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, streamReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice stream = %d", rec.Code)
+	}
+	bodyStr := rec.Body.String()
+	if strings.Contains(bodyStr, "alice-jf-token") || strings.Contains(bodyStr, mockJF.URL) || strings.Contains(bodyStr, "jf.public.example") {
+		t.Fatalf("PROXIED MODE LEAKED JELLYFIN URL OR TOKEN: %s", bodyStr)
+	}
+	var aliceStreams stremio.StreamResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &aliceStreams)
+	if len(aliceStreams.Streams) != 2 {
+		t.Fatalf("expected both MediaSources, got %d", len(aliceStreams.Streams))
+	}
+	if !strings.HasPrefix(aliceStreams.Streams[0].URL, "https://finrelay.example.com/"+alice.ManifestToken+"/proxy/stream/jf-matrix/ms-4k") {
+		t.Fatalf("unexpected proxied stream URL: %s", aliceStreams.Streams[0].URL)
+	}
+	if aliceStreams.Streams[0].BehaviorHints.Filename != "The.Matrix.1999.2160p.DV.mkv" ||
+		aliceStreams.Streams[0].BehaviorHints.VideoSize != 40_000_000_000 ||
+		!aliceStreams.Streams[0].BehaviorHints.NotWebReady ||
+		aliceStreams.Streams[1].BehaviorHints.NotWebReady {
+		t.Fatalf("unexpected stream hints: %+v", aliceStreams.Streams)
+	}
+
+	// Direct mode stream for Bob via TVDb episode ID (%3A encoded).
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+bob.ManifestToken+"/stream/series/tvdb%3A81189%3A1%3A1.json", nil))
+	var bobStreams stremio.StreamResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &bobStreams)
+	if len(bobStreams.Streams) != 2 {
+		t.Fatalf("expected 2 direct streams for bob, got %d", len(bobStreams.Streams))
+	}
+	u := bobStreams.Streams[0].URL
+	if !strings.HasPrefix(u, "https://jf.public.example/Videos/jf-bb-s1e1/stream?") ||
+		!strings.Contains(u, "api_key=bob-jf-token") ||
+		!strings.Contains(u, "DeviceId="+bob.JellyfinDeviceID) ||
+		!strings.Contains(u, "PlaySessionId=ps-xyz") ||
+		strings.Contains(u, "alice-jf-token") {
+		t.Fatalf("unexpected bob direct stream URL: %s", u)
+	}
+	if !strings.HasPrefix(bobStreams.Streams[0].Name, "BobJF\n2160p DV") {
+		t.Fatalf("unexpected bob stream name: %q", bobStreams.Streams[0].Name)
+	}
+	if !strings.Contains(bobStreams.Streams[0].BehaviorHints.BingeGroup, "-81189-") {
+		t.Fatalf("expected series base ID in bingeGroup: %q", bobStreams.Streams[0].BehaviorHints.BingeGroup)
+	}
+
+	// Unknown ID returns empty streams list cleanly.
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/stream/movie/kitsu:999.json", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"streams":[]`) {
+		t.Fatalf("unsupported ID stream = (%d, %s)", rec.Code, rec.Body.String())
+	}
+
+	// 5. Subtitles: Alice gets text subs (forced/sdh preserved, pgssub dropped); Bob gets empty.
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/subtitles/movie/tt0133093.json", nil))
+	var aliceSubs stremio.SubtitlesResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &aliceSubs)
+	if len(aliceSubs.Subtitles) != 2 ||
+		aliceSubs.Subtitles[0].Lang != "eng" || !strings.Contains(aliceSubs.Subtitles[0].ID, "forced") ||
+		!strings.HasSuffix(aliceSubs.Subtitles[0].URL, "/proxy/subtitles/jf-matrix/ms-4k/2.srt") ||
+		aliceSubs.Subtitles[1].Lang != "spa" || !strings.Contains(aliceSubs.Subtitles[1].ID, "sdh") ||
+		!strings.HasSuffix(aliceSubs.Subtitles[1].URL, "/proxy/subtitles/jf-matrix/ms-4k/3.vtt") {
+		t.Fatalf("unexpected alice subtitles: %+v", aliceSubs.Subtitles)
+	}
+	if strings.Contains(rec.Body.String(), "alice-jf-token") {
+		t.Fatalf("proxied subtitles leaked Jellyfin token")
+	}
+
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+bob.ManifestToken+"/subtitles/movie/tt0133093.json", nil))
+	var bobSubs stremio.SubtitlesResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &bobSubs)
+	if len(bobSubs.Subtitles) != 0 {
+		t.Fatalf("bob subtitles should be empty when disabled: %+v", bobSubs.Subtitles)
+	}
+
+	// 6. Token rotation immediately invalidates old manifest URL.
+	oldAliceToken := alice.ManifestToken
+	newAliceToken, err := st.RotateUserManifestToken(ctx, alice.ID)
+	if err != nil {
+		t.Fatalf("RotateUserManifestToken: %v", err)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+oldAliceToken+"/manifest.json", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("rotated old token = %d, want 404", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+newAliceToken+"/manifest.json", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rotated new token = %d, want 200", rec.Code)
+	}
+
+	// 7. Jellyfin 401 marks user expired and fails closed without retrying Jellyfin.
+	if err := st.UpdateUserAuth(ctx, alice.ID, "alice", "u-alice", "revoked-tok", store.AuthStatusActive); err != nil {
+		t.Fatalf("UpdateUserAuth revoked: %v", err)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+newAliceToken+"/stream/movie/jf:jf-matrix.json", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked JF token stream = %d, want 401", rec.Code)
+	}
+	reloaded, _ := st.GetUser(ctx, alice.ID)
+	if reloaded.AuthStatus != store.AuthStatusExpired {
+		t.Fatalf("expected user auth_status=expired, got %s", reloaded.AuthStatus)
+	}
+	beforeAliceCalls := aliceAuthCalls.Load()
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+newAliceToken+"/manifest.json", nil))
+	if rec.Code != http.StatusUnauthorized || aliceAuthCalls.Load() != beforeAliceCalls {
+		t.Fatalf("expired user should fail closed with 401 without calling JF")
+	}
+
+	// Guardrail #5: ZERO false playback sessions reported from Stremio handlers.
+	if playingCalls.Load() != 0 {
+		t.Fatalf("FALSE PLAYBACK LOGGING: /Sessions/Playing called %d times!", playingCalls.Load())
+	}
+	if bobAuthCalls.Load() == 0 {
+		t.Fatalf("expected Bob requests to authenticate with Bob's token")
+	}
+}

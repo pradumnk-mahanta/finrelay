@@ -385,10 +385,8 @@ Although v1 focuses on Direct Play / Direct Stream, the codebase will include cl
 
 ```text
 finrelay/
-├── cmd/
-│   └── finrelay/
-│       └── main.go                 # Entrypoint: config, DB, dual HTTP servers, graceful shutdown
-├── internal/
+├── main.go                         # Entrypoint: config, DB, dual HTTP servers, graceful shutdown
+├── src/
 │   ├── config/                     # Env var parsing & validation
 │   ├── crypto/                     # AES-256-GCM encryption, master key mgmt, SHA-256 hashing
 │   ├── store/                      # SQLite connection, migrations, repositories (servers, users, admin)
@@ -417,13 +415,13 @@ finrelay/
 
 ### Phase 0 — Foundation & Bootstrap
 - Initialize Go module (`go.mod`), project directory layout, structured logging (`log/slog`).
-- Implement `internal/config` (env parsing, defaults, validation).
-- Implement `internal/crypto` (master key loading/generation, AES-256-GCM encrypt/decrypt, token generation & SHA-256 hashing, `argon2id` admin password hashing).
-- Implement `internal/store` with SQLite (WAL mode, foreign keys) and embedded initial schema migrations.
+- Implement `src/config` (env parsing, defaults, validation).
+- Implement `src/crypto` (master key loading/generation, AES-256-GCM encrypt/decrypt, token generation & SHA-256 hashing, `argon2id` admin password hashing).
+- Implement `src/store` with SQLite (WAL mode, foreign keys) and embedded initial schema migrations.
 - Add `Dockerfile`, `docker-compose.yml`, `.env.example`, and unit tests for config, crypto, and store.
 
 ### Phase 1 — Jellyfin Per-User Client & ID Resolver
-- Implement `internal/jellyfin`:
+- Implement `src/jellyfin`:
   - `GetPublicSystemInfo` (server connectivity test)
   - `AuthenticateByName` (per-user login with custom `MediaBrowser` auth header & `DeviceId`)
   - `GetUserViews` (list user's libraries)
@@ -432,11 +430,11 @@ finrelay/
   - `FindItemByProviderID` (strict `Imdb`, `Tmdb`, `Tvdb` matching + episode season/number matching)
   - `GetPlaybackInfo` (all `MediaSources`, `MediaStreams`, `PlaySessionId`)
   - `ReportPlaybackStart`, `ReportPlaybackProgress`, `ReportPlaybackStopped`
-- Implement `internal/resolver` with short-TTL per-user resolution cache.
+- Implement `src/resolver` with short-TTL per-user resolution cache.
 - Build a comprehensive mock Jellyfin `httptest` server and unit tests covering all client/resolver paths and 401 handling.
 
 ### Phase 2 — Stremio Delivery Server (Port `7000`)
-- Implement `internal/stremio` + `internal/server/delivery.go`:
+- Implement `src/stremio` + `src/server/delivery.go`:
   - Manifest token auth middleware + CORS middleware.
   - `manifest.json` (dynamic per-user manifest).
   - `catalog` handler (movies/series, search, `skip`, `show_catalog` toggle, library scope).
@@ -447,18 +445,18 @@ finrelay/
 - Add multi-user isolation tests (verifying User A and User B get independent manifests, libraries, and URLs).
 
 ### Phase 3 — Zero-SSRF Proxy & Playback Session Tracking
-- Implement `internal/proxy`:
+- Implement `src/proxy`:
   - Video stream proxy (`GET`/`HEAD`, full `Range`/`206` support, zero-copy streaming, immediate upstream cancellation on client disconnect).
   - Subtitle proxy (allowlisted extensions, proper MIME types & CORS).
   - Image proxy (allowlisted image types, `Content-Disposition` stripping, caching).
-- Implement `internal/playback`:
+- Implement `src/playback`:
   - Session coordinator coalescing concurrent `Range` requests per `(user, item, mediaSource)`.
   - Accurate `Playing` / periodic `Progress` / grace-windowed `Stopped` reporting to Jellyfin.
   - Graceful shutdown hook to send `Stopped` for any active sessions before exit.
 - Add integration tests for Range requests, mid-stream disconnects, header stripping, and session lifecycle coalescing.
 
 ### Phase 4 — Admin Dashboard (Port `7001`)
-- Implement `internal/server/admin.go` + `internal/web` (embedded HTMX + clean CSS):
+- Implement `src/server/admin.go` + `src/web` (embedded HTMX + clean CSS):
   - First-run admin setup & cookie-authenticated login/logout.
   - Jellyfin Server CRUD + connection test.
   - User & Manifest CRUD (Jellyfin credential authentication flow, re-auth flow, token rotation, enable/disable, delivery mode switch, catalog/library settings).

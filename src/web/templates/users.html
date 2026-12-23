@@ -1,0 +1,112 @@
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <h1>Users &amp; Manifests</h1>
+    <p class="subtitle">Each user authenticates with their own Jellyfin account and receives a private, rotatable Stremio manifest URL.</p>
+  </div>
+</div>
+
+{{if .Servers}}
+<section class="card">
+  <h2>Add User</h2>
+  <p class="muted small mb">The Jellyfin password is used only to obtain a per-user AccessToken and is discarded immediately.</p>
+  <form method="post" action="/users" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <label class="field">
+      <span>Jellyfin Server</span>
+      <select name="server_id" required>
+        {{range .Servers}}
+        <option value="{{.ID}}" {{if .IsDefault}}selected{{end}}>{{.Name}} ({{.InternalURL}})</option>
+        {{end}}
+      </select>
+    </label>
+    <label class="field">
+      <span>Display Name</span>
+      <input type="text" name="display_name" placeholder="Alice" required>
+    </label>
+    <label class="field">
+      <span>Jellyfin Username</span>
+      <input type="text" name="jellyfin_username" required autocomplete="off">
+    </label>
+    <label class="field">
+      <span>Jellyfin Password</span>
+      <input type="password" name="jellyfin_password" required autocomplete="new-password">
+    </label>
+    <label class="field">
+      <span>Delivery Mode</span>
+      <select name="delivery_mode">
+        <option value="proxied" {{if eq .DefaultMode "proxied"}}selected{{end}}>Proxied (Full playback logging &amp; hidden credentials)</option>
+        <option value="direct" {{if eq .DefaultMode "direct"}}selected{{end}}>Direct (Streams straight from Jellyfin)</option>
+      </select>
+    </label>
+    <label class="field">
+      <span>Stream Name Prefix (optional)</span>
+      <input type="text" name="stream_name_prefix" placeholder="Finrelay">
+    </label>
+    <div class="checkbox-row">
+      <label class="checkbox-field"><input type="checkbox" name="show_catalog" checked><span>Show Discover/Home Catalogs</span></label>
+      <label class="checkbox-field"><input type="checkbox" name="enable_search" checked><span>Enable Search</span></label>
+      <label class="checkbox-field"><input type="checkbox" name="enable_subtitles" checked><span>Enable Subtitles</span></label>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Authenticate &amp; Add User</button>
+    </div>
+  </form>
+</section>
+{{else}}
+<section class="card notice">
+  <p>Add a <a href="/servers">Jellyfin server</a> before creating users.</p>
+</section>
+{{end}}
+
+<section class="stack">
+  {{if .Users}}
+    {{range .Users}}
+    <div class="card">
+      <div class="card-head">
+        <div class="row">
+          <h3>{{.DisplayName}}</h3>
+          <span class="badge {{if eq .DeliveryMode "proxied"}}ok{{else}}info{{end}}">{{.DeliveryMode}}</span>
+          {{if eq .AuthStatus "expired"}}
+            <span class="badge err">Re-auth Required</span>
+          {{else if eq .AuthStatus "error"}}
+            <span class="badge err">Auth Error</span>
+          {{end}}
+          {{if not .Enabled}}<span class="badge warn">Disabled</span>{{end}}
+        </div>
+        <div class="row">
+          <a href="/users/{{.ID}}/edit" class="btn btn-primary btn-sm">Configure &amp; Test</a>
+          <form method="post" action="/users/{{.ID}}/rotate-token" class="inline-form" data-confirm="Rotate manifest token for {{.DisplayName}}? The old URL stops working immediately.">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <button type="submit" class="btn btn-ghost btn-sm">Rotate Token</button>
+          </form>
+          <form method="post" action="/users/{{.ID}}/delete" class="inline-form" data-confirm="Delete user {{.DisplayName}}?">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+          </form>
+        </div>
+      </div>
+      <p class="muted small">Jellyfin: {{.JellyfinUsername}} on {{.ServerName}} • Device: <code>{{.JellyfinDeviceID}}</code></p>
+      <div class="url-box">
+        <span class="label">Internal / AIOStreams Manifest URL</span>
+        <div class="url-row">
+          <input type="text" readonly value="{{.InternalManifestURL}}" id="internal-{{.ID}}">
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#internal-{{.ID}}">Copy</button>
+        </div>
+      </div>
+      {{if .PublicManifestURL}}
+      <div class="url-box">
+        <span class="label">Public Manifest URL</span>
+        <div class="url-row">
+          <input type="text" readonly value="{{.PublicManifestURL}}" id="public-{{.ID}}">
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#public-{{.ID}}">Copy</button>
+        </div>
+      </div>
+      {{end}}
+    </div>
+    {{end}}
+  {{else}}
+    <div class="card muted center">No users configured yet.</div>
+  {{end}}
+</section>
+{{end}}

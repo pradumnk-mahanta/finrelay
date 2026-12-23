@@ -1,0 +1,29 @@
+{{define "content"}}
+<div class="auth-wrap">
+  <div class="card auth-card">
+    <h1>Finrelay</h1>
+    <p class="subtitle">
+      {{if .IsSetup}}Create the initial administrator account to secure this dashboard.{{else}}Sign in to manage Jellyfin servers, users, and manifests.{{end}}
+    </p>
+    <form method="post" action="{{if .IsSetup}}/setup{{else}}/login{{end}}" class="stack">
+      <label class="field">
+        <span>Username</span>
+        <input type="text" name="username" required autocomplete="username" autofocus>
+      </label>
+      <label class="field">
+        <span>Password</span>
+        <input type="password" name="password" required {{if .IsSetup}}minlength="8" autocomplete="new-password"{{else}}autocomplete="current-password"{{end}}>
+      </label>
+      {{if .IsSetup}}
+      <label class="field">
+        <span>Confirm Password</span>
+        <input type="password" name="confirm_password" required minlength="8" autocomplete="new-password">
+      </label>
+      {{end}}
+      <button type="submit" class="btn btn-primary">
+        {{if .IsSetup}}Create Admin Account{{else}}Sign In{{end}}
+      </button>
+    </form>
+  </div>
+</div>
+{{end}}

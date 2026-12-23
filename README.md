@@ -4,7 +4,7 @@
 
 Instead of sharing a single global Jellyfin API key across everyone, Finrelay authenticates **each user individually** with their own Jellyfin account and gives them their own Stremio manifest URL. That means everyone sees *their* libraries, respects *their* Jellyfin permissions, and logs watch history and playback activity to *their own* Jellyfin profile.
 
-> **Project Status:** **Phase 0 (Base Project)** is scaffolded and runnable — Go module, config loader, AES-256-GCM / `argon2id` crypto, SQLite schema migrations, isolated dual-port HTTP skeleton, and Docker setup are in place. Jellyfin integration, Stremio routes, proxying, playback tracking, and the full Admin Dashboard UI come next in Phases 1–4. See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for the full design and phased roadmap.
+> **Project Status:** **v1 core (Phases 0–5)** is implemented — per-user Jellyfin auth, dynamic Stremio endpoints (`manifest`, `catalog`, `meta`, `stream`, `subtitles`), zero-SSRF video/subtitle/image proxies, Range-coalesced playback session tracking, the isolated Admin Dashboard (setup/login, CSRF, rate limiting, servers, users, token rotation, library scoping, lookup tester, live sessions, global settings), and multi-arch Docker/GHCR setup are in place. See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for the full design and Phase 6 roadmap.
 
 ---
 
@@ -65,7 +65,7 @@ Copy `.env.example` to `.env` (or pass environment variables directly), then run
 go test ./...
 
 # Start locally (stores SQLite DB & master key in ./data)
-FINRELAY_DATA_DIR=./data go run ./cmd/finrelay
+FINRELAY_DATA_DIR=./data go run .
 ```
 
 Or build and run with [Dockerfile](./Dockerfile) and [docker-compose.yml](./docker-compose.yml) (exposes delivery on `:7000` and keeps the admin dashboard bound to `127.0.0.1:7001`):
@@ -81,6 +81,41 @@ Verify health on the delivery port:
 ```sh
 curl http://localhost:7000/health
 ```
+
+---
+
+## Environment Variables
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `FINRELAY_DELIVERY_PORT` | `7000` | Port for Stremio addon and `/proxy/*` routes (must differ from Admin port). |
+| `FINRELAY_ADMIN_PORT` | `7001` | Port for the isolated Admin Dashboard and `/api/*` routes. |
+| `FINRELAY_DATA_DIR` | `/data` | Directory holding `finrelay.db` (SQLite WAL) and auto-generated `master.key`. |
+| `FINRELAY_SECRET_KEY` | *(auto)* | Optional 32-byte hex or base64 master encryption key. If omitted, generated at `${FINRELAY_DATA_DIR}/master.key` (`0600`). |
+| `FINRELAY_LOG_LEVEL` | `info` | Initial log level (`debug`, `info`, `warn`, `error`); overridable live in Global Settings. |
+| `FINRELAY_ADMIN_USER` | *(unset)* | Optional first-run admin username (requires `FINRELAY_ADMIN_PASSWORD`). |
+| `FINRELAY_ADMIN_PASSWORD` | *(unset)* | Optional first-run admin password (minimum 8 characters; ignored once an admin exists). |
+
+---
+
+## Deploying with AIOStreams (Docker Shared Network)
+
+1. Attach `finrelay`, `jellyfin`, and `aiostreams` to the same Docker bridge network (see the commented `networks:` block in [docker-compose.yml](./docker-compose.yml)).
+2. Keep the Admin Dashboard (`7001`) bound to `127.0.0.1`, LAN, or VPN — never expose it publicly alongside the delivery port.
+3. Open `http://localhost:7001` and complete first-run setup (or set `FINRELAY_ADMIN_USER` / `FINRELAY_ADMIN_PASSWORD`).
+4. Under **Servers**, add Jellyfin with **Internal URL** `http://jellyfin:8096` (and an optional **Public URL** such as `https://jf.example.com` if you use **Direct Mode** with external Stremio clients). Click **Test Connection**.
+5. Under **Users**, authenticate each user with their Jellyfin username/password (passwords are discarded immediately; only AES-256-GCM encrypted `AccessToken`s are stored). Choose **Proxied** (recommended for playback logging and private credentials) or **Direct**.
+6. Copy the user's **Internal / AIOStreams Manifest URL** (`http://finrelay:7000/{token}/manifest.json`) and add it under **Custom Addons** in AIOStreams. Use **Configure & Test → Lookup Tester** to inspect the exact Stremio stream/subtitle JSON.
+
+### Reverse Proxy & Public URLs
+- If Stremio clients reach Finrelay directly through Caddy, Traefik, or Nginx, forward `X-Forwarded-Proto` and `X-Forwarded-Host` (or explicitly set **Default Public Delivery Base URL** in **Settings** / per-user overrides).
+- Ensure your reverse proxy routes only port `7000` publicly and leaves buffering disabled on `/proxy/stream/` paths so seeking and `Range` streaming stay instantaneous.
+
+### Troubleshooting
+- **Playback not showing in Jellyfin "Now Playing":** Confirm the user's Delivery Mode is **Proxied** (in Direct Mode, bytes bypass Finrelay so progress heartbeats cannot be observed). Proxied playback activates after 256 KiB transferred or 2 seconds of open streaming — tiny `HEAD` / metadata probes are intentionally ignored.
+- **`401` / "Re-auth Required" badge:** Jellyfin revoked that user's token or device. Open **Users → Configure & Test → Re-authenticate Jellyfin** to issue a fresh token.
+- **Permission denied on `./data` bind mount:** The container runs as non-root UID/GID `10001`. Either use a named Docker volume (`finrelay_data:/data`) or run `chown -R 10001:10001 ./data`.
+- **Docker shutdown stops before Jellyfin marks Stopped:** Keep `stop_grace_period: 20s` in Compose so Finrelay's 15s shutdown hook can flush active `Stopped` reports.
 
 ---
 

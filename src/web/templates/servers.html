@@ -1,0 +1,83 @@
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <h1>Jellyfin Servers</h1>
+    <p class="subtitle">Configure internal URLs for API/proxy calls and optional public URLs for Direct Mode.</p>
+  </div>
+</div>
+
+<section class="card">
+  <h2>Add Server</h2>
+  <form method="post" action="/servers" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <label class="field">
+      <span>Name</span>
+      <input type="text" name="name" placeholder="Home Jellyfin" required>
+    </label>
+    <label class="field">
+      <span>Internal URL</span>
+      <input type="url" name="internal_url" id="new-server-url" placeholder="http://jellyfin:8096" required>
+    </label>
+    <label class="field">
+      <span>Public / Direct URL (optional)</span>
+      <input type="url" name="public_url" placeholder="https://jf.example.com">
+    </label>
+    <label class="checkbox-field">
+      <input type="checkbox" name="is_default" checked>
+      <span>Set as default server</span>
+    </label>
+    <div class="form-actions">
+      <button type="button" class="btn btn-ghost" data-test-url="#new-server-url" data-test-out="#new-server-test">Test Connection</button>
+      <button type="submit" class="btn btn-primary">Add Server</button>
+      <span class="small muted" id="new-server-test"></span>
+    </div>
+  </form>
+</section>
+
+<section class="stack">
+  {{if .Servers}}
+    {{range .Servers}}
+    <div class="card">
+      <div class="card-head">
+        <div class="row">
+          <h3>{{.Name}}</h3>
+          {{if .IsDefault}}<span class="badge ok">Default</span>{{end}}
+        </div>
+        <div class="row">
+          <button type="button" class="btn btn-ghost btn-sm" data-test-server="{{.ID}}" data-test-out="#srv-test-{{.ID}}">Test</button>
+          <form method="post" action="/servers/{{.ID}}/delete" class="inline-form" data-confirm="Delete server {{.Name}}?">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+          </form>
+        </div>
+      </div>
+      <div class="small muted mb" id="srv-test-{{.ID}}"></div>
+      <form method="post" action="/servers/{{.ID}}/update" class="form-grid">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <label class="field">
+          <span>Name</span>
+          <input type="text" name="name" value="{{.Name}}" required>
+        </label>
+        <label class="field">
+          <span>Internal URL</span>
+          <input type="url" name="internal_url" value="{{.InternalURL}}" required>
+        </label>
+        <label class="field">
+          <span>Public / Direct URL</span>
+          <input type="url" name="public_url" value="{{.PublicURL}}">
+        </label>
+        <label class="checkbox-field">
+          <input type="checkbox" name="is_default" {{if .IsDefault}}checked{{end}}>
+          <span>Default server</span>
+        </label>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary btn-sm">Save Changes</button>
+        </div>
+      </form>
+    </div>
+    {{end}}
+  {{else}}
+    <div class="card muted center">No Jellyfin servers configured yet.</div>
+  {{end}}
+</section>
+{{end}}
