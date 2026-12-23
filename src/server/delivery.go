@@ -19,6 +19,7 @@ import (
 	"github.com/pradumnk-mahanta/finrelay/src/resolver"
 	"github.com/pradumnk-mahanta/finrelay/src/store"
 	"github.com/pradumnk-mahanta/finrelay/src/stremio"
+	"github.com/pradumnk-mahanta/finrelay/src/web"
 )
 
 // NewDeliveryServer builds the isolated Delivery HTTP server serving only Stremio protocol
@@ -126,6 +127,7 @@ func NewDeliveryMux(
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", handleHealth(st, version))
+	mux.HandleFunc("GET /logo.png", handleLogo(logger))
 
 	mux.HandleFunc("GET /{token}/manifest.json", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
 		stremioSvc.ServeManifest(w, r, user, srv)
@@ -244,6 +246,27 @@ func handleHealth(st *store.Store, version string) http.HandlerFunc {
 	}
 }
 
+func handleLogo(logger *slog.Logger) http.HandlerFunc {
+	logo, err := web.LogoPNG()
+	if err != nil {
+		logger.Error("load embedded logo.png", "error", err)
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if len(logo) == 0 {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(logo)
+	}
+}
+
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -260,7 +283,7 @@ func withCORS(next http.Handler) http.Handler {
 // redactDeliveryPath replaces the first path segment on non-/health routes so per-user
 // manifest tokens are never written to logs.
 func redactDeliveryPath(path string) string {
-	if path == "/health" || path == "/" {
+	if path == "/health" || path == "/" || path == "/logo.png" {
 		return path
 	}
 	trimmed := strings.TrimPrefix(path, "/")

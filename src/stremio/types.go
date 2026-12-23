@@ -6,6 +6,7 @@ type Manifest struct {
 	Version     string              `json:"version"`
 	Name        string              `json:"name"`
 	Description string              `json:"description"`
+	Logo        string              `json:"logo,omitempty"`
 	Resources   []any               `json:"resources"`
 	Types       []string            `json:"types"`
 	IDPrefixes  []string            `json:"idPrefixes"`

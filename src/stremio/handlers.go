@@ -64,10 +64,10 @@ func NewService(
 }
 
 // BuildManifest produces a user-tailored Stremio addon manifest.
-// The addon name displays only the Jellyfin server name (falling back to stream prefix / "FinRelay").
+// The addon name displays "FinRelay · <ServerName>" (falling back to "FinRelay").
 // Each accessible Jellyfin movie/tvshows library view becomes its own catalog.
 func (s *Service) BuildManifest(user *store.User, srv *store.JellyfinServer, views []jellyfin.Item) Manifest {
-	addonName := manifestAddonName(user, srv)
+	addonName := manifestAddonName(srv)
 	resources := make([]any, 0, 5)
 	catalogs := make([]CatalogDefinition, 0, len(views))
 
@@ -148,7 +148,11 @@ func (s *Service) ServeManifest(w http.ResponseWriter, r *http.Request, user *st
 			views = fetched
 		}
 	}
-	writeJSON(w, http.StatusOK, s.BuildManifest(user, srv, views))
+	manifest := s.BuildManifest(user, srv, views)
+	if deliveryBase, _ := s.baseURLs(r, user, srv); deliveryBase != "" {
+		manifest.Logo = deliveryBase + "/logo.png"
+	}
+	writeJSON(w, http.StatusOK, manifest)
 }
 
 // ServeCatalog handles /{token}/catalog/{type}/{id}.json and /{extra}.json.
@@ -939,13 +943,13 @@ func buildBingeGroup(userID, groupKey string, info jellyfin.MediaInfo) string {
 	return fmt.Sprintf("finrelay-%s-%s-%s", shortID(userID), groupKey, quality)
 }
 
-func manifestAddonName(user *store.User, srv *store.JellyfinServer) string {
+func manifestAddonName(srv *store.JellyfinServer) string {
 	if srv != nil {
 		if name := strings.TrimSpace(srv.Name); name != "" {
-			return name
+			return "FinRelay · " + name
 		}
 	}
-	return userPrefix(user)
+	return "FinRelay"
 }
 
 func userPrefix(user *store.User) string {

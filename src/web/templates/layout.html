@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{{.Title}} — FinRelay</title>
+  <link rel="icon" type="image/png" href="/static/logo.png">
   {{if .CSRFToken}}<meta name="csrf-token" content="{{.CSRFToken}}">{{end}}
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/app.js" defer></script>
@@ -12,7 +13,10 @@
   <div class="shell">
     {{if .AdminUser}}
     <header class="topbar">
-      <a class="brand" href="/">FinRelay</a>
+      <a class="brand" href="/">
+        <img src="/static/logo.png" alt="" class="brand-logo" width="26" height="26">
+        <span>FinRelay</span>
+      </a>
       <nav class="nav">
         <a href="/" class="{{if eq .Nav "overview"}}active{{end}}">Overview</a>
         <a href="/servers" class="{{if eq .Nav "servers"}}active{{end}}">Servers</a>

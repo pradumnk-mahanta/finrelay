@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -188,7 +189,7 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 	res := resolver.New(jfClient, resolver.DefaultCacheTTL)
 	mux := NewDeliveryMux(st, jfClient, res, nil, nil, logger, "0.1.0-test")
 
-	// 1. Dynamic manifests use only the Jellyfin server name as addon name.
+	// 1. Dynamic manifests format addon name as "FinRelay · <ServerName>".
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/manifest.json", nil))
 	if rec.Code != http.StatusOK {
@@ -198,18 +199,42 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &aliceManifest); err != nil {
 		t.Fatalf("decode alice manifest: %v", err)
 	}
-	if aliceManifest.Name != "Home" || len(aliceManifest.Catalogs) != 2 ||
+	if aliceManifest.Name != "FinRelay · Home" || aliceManifest.Logo != "http://example.com/logo.png" ||
+		len(aliceManifest.Catalogs) != 2 ||
 		aliceManifest.Catalogs[0].ID != "finrelay-lib-lib-movies" || aliceManifest.Catalogs[0].Name != "Movies" ||
 		aliceManifest.Catalogs[1].ID != "finrelay-lib-lib-shows" || aliceManifest.Catalogs[1].Name != "TV Shows" ||
 		aliceManifest.Catalogs[0].Extra[0].IsRequired {
 		t.Fatalf("unexpected alice manifest: %+v", aliceManifest)
 	}
 
+	// Verify public /logo.png returns a valid PNG for GET and empty body for HEAD, plus HTTPS forwarded logo URL.
+	logoRec := httptest.NewRecorder()
+	mux.ServeHTTP(logoRec, httptest.NewRequest(http.MethodGet, "/logo.png", nil))
+	if logoRec.Code != http.StatusOK || logoRec.Header().Get("Content-Type") != "image/png" ||
+		!bytes.HasPrefix(logoRec.Body.Bytes(), []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
+		t.Fatalf("GET /logo.png = (code=%d, ct=%q, len=%d)", logoRec.Code, logoRec.Header().Get("Content-Type"), logoRec.Body.Len())
+	}
+	logoHead := httptest.NewRecorder()
+	mux.ServeHTTP(logoHead, httptest.NewRequest(http.MethodHead, "/logo.png", nil))
+	if logoHead.Code != http.StatusOK || logoHead.Body.Len() != 0 {
+		t.Fatalf("HEAD /logo.png = (code=%d, len=%d)", logoHead.Code, logoHead.Body.Len())
+	}
+	httpsManifestReq := httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/manifest.json", nil)
+	httpsManifestReq.Header.Set("X-Forwarded-Proto", "https")
+	httpsManifestReq.Header.Set("X-Forwarded-Host", "finrelay.example.com")
+	httpsRec := httptest.NewRecorder()
+	mux.ServeHTTP(httpsRec, httpsManifestReq)
+	var httpsManifest stremio.Manifest
+	_ = json.Unmarshal(httpsRec.Body.Bytes(), &httpsManifest)
+	if httpsManifest.Logo != "https://finrelay.example.com/logo.png" {
+		t.Fatalf("expected forwarded HTTPS logo URL, got %q", httpsManifest.Logo)
+	}
+
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+bob.ManifestToken+"/manifest.json", nil))
 	var bobManifest stremio.Manifest
 	_ = json.Unmarshal(rec.Body.Bytes(), &bobManifest)
-	if bobManifest.Name != "Home" || bobManifest.ID == aliceManifest.ID ||
+	if bobManifest.Name != "FinRelay · Home" || bobManifest.ID == aliceManifest.ID ||
 		len(bobManifest.Catalogs) != 1 || bobManifest.Catalogs[0].ID != "finrelay-lib-lib-kids" ||
 		!bobManifest.Catalogs[0].Extra[0].IsRequired {
 		t.Fatalf("bob manifest should expose only Kids library with search isRequired=true: %+v", bobManifest)

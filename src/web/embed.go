@@ -47,3 +47,8 @@ func ParsePageTemplates() (map[string]*template.Template, error) {
 func StaticFS() (fs.FS, error) {
 	return fs.Sub(assets, "static")
 }
+
+// LogoPNG returns the embedded 256x256 PNG brand logo.
+func LogoPNG() ([]byte, error) {
+	return assets.ReadFile("static/logo.png")
+}

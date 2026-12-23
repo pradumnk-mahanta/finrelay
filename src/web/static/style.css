@@ -62,9 +62,17 @@ a:hover {
 }
 
 .brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
   font-weight: 700;
   font-size: 1.15rem;
   color: var(--text);
+}
+
+.brand-logo {
+  display: block;
+  border-radius: 6px;
 }
 
 .nav {
