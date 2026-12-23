@@ -153,7 +153,7 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 		return rr
 	}
 
-	if rr := apiDo(http.MethodPost, "/api/servers", `{"name":"x","internal_url":"`+mockJF.URL+`"}`, false); rr.Code != http.StatusForbidden {
+	if rr := apiDo(http.MethodPost, "/api/servers", `{"name":"x","url":"`+mockJF.URL+`"}`, false); rr.Code != http.StatusForbidden {
 		t.Fatalf("missing CSRF = %d, want 403", rr.Code)
 	}
 
@@ -164,7 +164,7 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 	}
 
 	// 4. Server create + test connection.
-	srvRec := apiDo(http.MethodPost, "/api/servers", `{"name":"Home","internal_url":"`+mockJF.URL+`","is_default":true}`, true)
+	srvRec := apiDo(http.MethodPost, "/api/servers", `{"name":"Home","url":"`+mockJF.URL+`","is_default":true}`, true)
 	if srvRec.Code != http.StatusCreated {
 		t.Fatalf("create server = (%d, %s)", srvRec.Code, srvRec.Body.String())
 	}
@@ -248,13 +248,19 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 			t.Errorf("GET %s = %d, want 200", page, rr.Code)
 		}
 		body := rr.Body.String()
-		for _, forbidden := range []string{"allowed_library_ids", "delivery_base_url_override", "direct_jellyfin_url_override", "Use FINRELAY_LOG_LEVEL env"} {
+		for _, forbidden := range []string{"allowed_library_ids", "delivery_base_url_override", "direct_jellyfin_url_override", "Use FINRELAY_LOG_LEVEL env", "internal_url", "public_url"} {
 			if strings.Contains(body, forbidden) {
 				t.Errorf("GET %s should not contain %q", page, forbidden)
 			}
 		}
+		if page == "/servers" && (!strings.Contains(body, "Server Name") || !strings.Contains(body, "Server URL")) {
+			t.Errorf("GET /servers missing Server Name / Server URL labels")
+		}
 		if page == "/users" && strings.Contains(body, "Public Manifest URL") {
 			t.Errorf("GET /users should display a single Manifest URL box")
+		}
+		if (page == "/users" || strings.HasSuffix(page, "/edit")) && !strings.Contains(body, "SSL certificate") {
+			t.Errorf("GET %s missing SSL certificate info for images", page)
 		}
 		if page == "/settings" && (!strings.Contains(body, "Public Delivery URL") || !strings.Contains(body, "Log Level")) {
 			t.Errorf("GET /settings missing expected labels")

@@ -38,7 +38,7 @@ services:
       # - ./data:/data
     # Example: share a Docker bridge network with AIOStreams and Jellyfin.
     # Inside AIOStreams, use http://finrelay:7000/{token}/manifest.json.
-    # In FinRelay's dashboard, set Jellyfin's Internal URL to http://jellyfin:8096.
+    # In FinRelay's dashboard, set Jellyfin's Server URL to http://jellyfin:8096 (or https://...).
     # networks:
     #   - aiostreams
 

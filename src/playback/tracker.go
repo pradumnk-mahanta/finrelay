@@ -240,7 +240,7 @@ func (t *Tracker) ReportExternalEvent(ctx context.Context, ev ExternalPlaybackEv
 				cur.stopGraceEnd = time.Time{}
 			}
 			targetSess.creds = creds
-			targetSess.serverURL = ev.Server.InternalURL
+			targetSess.serverURL = ev.Server.URL
 			targetSess.deliveryMode = string(ev.User.DeliveryMode)
 			targetSess.externallyDriven = true
 			targetSess.isPaused = paused
@@ -279,7 +279,7 @@ func (t *Tracker) ReportExternalEvent(ctx context.Context, ev ExternalPlaybackEv
 			targetSess = &session{
 				userID:           ev.User.ID,
 				displayName:      ev.User.DisplayName,
-				serverURL:        ev.Server.InternalURL,
+				serverURL:        ev.Server.URL,
 				deliveryMode:     string(ev.User.DeliveryMode),
 				creds:            creds,
 				itemID:           ev.ItemID,
@@ -361,7 +361,7 @@ func (t *Tracker) ReportExternalEvent(ctx context.Context, ev ExternalPlaybackEv
 			}
 		}
 
-		stopErr := t.jf.ReportPlaybackStopped(ctx, ev.Server.InternalURL, creds, jellyfin.PlaybackReport{
+		stopErr := t.jf.ReportPlaybackStopped(ctx, ev.Server.URL, creds, jellyfin.PlaybackReport{
 			ItemID:        ev.ItemID,
 			MediaSourceID: mediaSourceID,
 			PlaySessionID: playSessionID,
@@ -383,7 +383,7 @@ func (t *Tracker) ReportExternalEvent(ctx context.Context, ev ExternalPlaybackEv
 		}
 
 		if ev.Played {
-			if err := t.jf.MarkItemPlayed(ctx, ev.Server.InternalURL, creds, ev.ItemID); err != nil {
+			if err := t.jf.MarkItemPlayed(ctx, ev.Server.URL, creds, ev.ItemID); err != nil {
 				if errors.Is(err, jellyfin.ErrUnauthorized) && t.onUnauthorized != nil {
 					t.onUnauthorized(ctx, ev.User.ID)
 				}
@@ -442,7 +442,7 @@ func (t *Tracker) BeginStream(target StreamTarget) *Handle {
 		existing.mediaSourceID == target.MediaSourceID {
 		sess = existing
 		sess.creds = creds
-		sess.serverURL = target.Server.InternalURL
+		sess.serverURL = target.Server.URL
 		if sess.graceTimer != nil {
 			sess.graceTimer.Stop()
 			sess.graceTimer = nil
@@ -457,7 +457,7 @@ func (t *Tracker) BeginStream(target StreamTarget) *Handle {
 		sess = &session{
 			userID:        target.User.ID,
 			displayName:   target.User.DisplayName,
-			serverURL:     target.Server.InternalURL,
+			serverURL:     target.Server.URL,
 			deliveryMode:  string(target.User.DeliveryMode),
 			creds:         creds,
 			itemID:        target.ItemID,

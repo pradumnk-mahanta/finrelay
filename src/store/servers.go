@@ -13,10 +13,9 @@ import (
 
 // ServerInput contains fields used when creating or updating a Jellyfin server.
 type ServerInput struct {
-	Name        string
-	InternalURL string
-	PublicURL   string
-	IsDefault   bool
+	Name      string
+	URL       string
+	IsDefault bool
 }
 
 // CreateServer adds a new Jellyfin server configuration.
@@ -25,13 +24,9 @@ func (s *Store) CreateServer(ctx context.Context, in ServerInput) (*JellyfinServ
 	if name == "" {
 		return nil, errors.New("server name must not be empty")
 	}
-	internalURL, err := normalizeBaseURL(in.InternalURL, true)
+	serverURL, err := normalizeBaseURL(in.URL, true)
 	if err != nil {
-		return nil, fmt.Errorf("invalid internal_url: %w", err)
-	}
-	publicURL, err := normalizeBaseURL(in.PublicURL, false)
-	if err != nil {
-		return nil, fmt.Errorf("invalid public_url: %w", err)
+		return nil, fmt.Errorf("invalid url: %w", err)
 	}
 
 	id, err := crypto.NewUUID()
@@ -54,9 +49,9 @@ func (s *Store) CreateServer(ctx context.Context, in ServerInput) (*JellyfinServ
 	}
 
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO jellyfin_servers (id, name, internal_url, public_url, is_default, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		id, name, internalURL, nullString(publicURL), boolToInt(in.IsDefault), nowStr, nowStr,
+		`INSERT INTO jellyfin_servers (id, name, url, is_default, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		id, name, serverURL, boolToInt(in.IsDefault), nowStr, nowStr,
 	); err != nil {
 		return nil, fmt.Errorf("insert jellyfin server: %w", err)
 	}
@@ -66,20 +61,19 @@ func (s *Store) CreateServer(ctx context.Context, in ServerInput) (*JellyfinServ
 	}
 
 	return &JellyfinServer{
-		ID:          id,
-		Name:        name,
-		InternalURL: internalURL,
-		PublicURL:   publicURL,
-		IsDefault:   in.IsDefault,
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		ID:        id,
+		Name:      name,
+		URL:       serverURL,
+		IsDefault: in.IsDefault,
+		CreatedAt: now,
+		UpdatedAt: now,
 	}, nil
 }
 
 // GetServer retrieves a Jellyfin server by ID.
 func (s *Store) GetServer(ctx context.Context, id string) (*JellyfinServer, error) {
 	return scanServer(s.db.QueryRowContext(ctx,
-		`SELECT id, name, internal_url, public_url, is_default, created_at, updated_at FROM jellyfin_servers WHERE id = ?`,
+		`SELECT id, name, url, is_default, created_at, updated_at FROM jellyfin_servers WHERE id = ?`,
 		id,
 	))
 }
@@ -87,14 +81,14 @@ func (s *Store) GetServer(ctx context.Context, id string) (*JellyfinServer, erro
 // GetDefaultServer retrieves the server marked as default.
 func (s *Store) GetDefaultServer(ctx context.Context) (*JellyfinServer, error) {
 	return scanServer(s.db.QueryRowContext(ctx,
-		`SELECT id, name, internal_url, public_url, is_default, created_at, updated_at FROM jellyfin_servers WHERE is_default = 1`,
+		`SELECT id, name, url, is_default, created_at, updated_at FROM jellyfin_servers WHERE is_default = 1`,
 	))
 }
 
 // ListServers returns all configured Jellyfin servers ordered by default flag then creation time.
 func (s *Store) ListServers(ctx context.Context) ([]JellyfinServer, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, internal_url, public_url, is_default, created_at, updated_at
+		`SELECT id, name, url, is_default, created_at, updated_at
 		 FROM jellyfin_servers
 		 ORDER BY is_default DESC, created_at ASC`,
 	)
@@ -123,13 +117,9 @@ func (s *Store) UpdateServer(ctx context.Context, id string, in ServerInput) (*J
 	if name == "" {
 		return nil, errors.New("server name must not be empty")
 	}
-	internalURL, err := normalizeBaseURL(in.InternalURL, true)
+	serverURL, err := normalizeBaseURL(in.URL, true)
 	if err != nil {
-		return nil, fmt.Errorf("invalid internal_url: %w", err)
-	}
-	publicURL, err := normalizeBaseURL(in.PublicURL, false)
-	if err != nil {
-		return nil, fmt.Errorf("invalid public_url: %w", err)
+		return nil, fmt.Errorf("invalid url: %w", err)
 	}
 
 	now := time.Now().UTC()
@@ -147,9 +137,9 @@ func (s *Store) UpdateServer(ctx context.Context, id string, in ServerInput) (*J
 
 	res, err := tx.ExecContext(ctx,
 		`UPDATE jellyfin_servers
-		 SET name = ?, internal_url = ?, public_url = ?, is_default = ?, updated_at = ?
+		 SET name = ?, url = ?, is_default = ?, updated_at = ?
 		 WHERE id = ?`,
-		name, internalURL, nullString(publicURL), boolToInt(in.IsDefault), formatTime(now), id,
+		name, serverURL, boolToInt(in.IsDefault), formatTime(now), id,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update jellyfin server: %w", err)
@@ -194,18 +184,16 @@ type rowScanner interface {
 
 func scanServer(row rowScanner) (*JellyfinServer, error) {
 	var srv JellyfinServer
-	var publicURL sql.NullString
 	var isDefault int
 	var createdStr, updatedStr string
 
-	err := row.Scan(&srv.ID, &srv.Name, &srv.InternalURL, &publicURL, &isDefault, &createdStr, &updatedStr)
+	err := row.Scan(&srv.ID, &srv.Name, &srv.URL, &isDefault, &createdStr, &updatedStr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("scan jellyfin server: %w", err)
 	}
-	srv.PublicURL = publicURL.String
 	srv.IsDefault = isDefault == 1
 	if srv.CreatedAt, err = parseTime(createdStr); err != nil {
 		return nil, fmt.Errorf("parse server created_at: %w", err)

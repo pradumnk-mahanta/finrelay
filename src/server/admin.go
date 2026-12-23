@@ -402,6 +402,7 @@ type adminUserDTO struct {
 	ShowCatalog      bool               `json:"show_catalog"`
 	EnableSearch     bool               `json:"enable_search"`
 	EnableSubtitles  bool               `json:"enable_subtitles"`
+	EnableImages     bool               `json:"enable_images"`
 	StreamNamePrefix string             `json:"stream_name_prefix,omitempty"`
 	Enabled          bool               `json:"enabled"`
 	LastSeenAt       *time.Time         `json:"last_seen_at,omitempty"`
@@ -427,6 +428,7 @@ func (a *adminApp) toUserDTO(u store.User, srvName string, globalDeliveryBase st
 		ShowCatalog:      u.ShowCatalog,
 		EnableSearch:     u.EnableSearch,
 		EnableSubtitles:  u.EnableSubtitles,
+		EnableImages:     u.EnableImages,
 		StreamNamePrefix: u.StreamNamePrefix,
 		Enabled:          u.Enabled,
 		LastSeenAt:       u.LastSeenAt,

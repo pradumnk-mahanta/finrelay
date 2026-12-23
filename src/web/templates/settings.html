@@ -19,7 +19,7 @@
     <label class="field">
       <span>Public Delivery URL</span>
       <input type="url" name="default_delivery_base_url" value="{{.Settings.DefaultDeliveryBaseURL}}" placeholder="https://finrelay.example.com">
-      <span class="hint">Used for Manifest URLs and Proxied stream links. Leave blank to default Manifest URLs to http://127.0.0.1:{{.DeliveryPort}} (and derive proxy links from request headers).</span>
+      <span class="hint">Used for Manifest URLs and Proxied stream links. Leave blank to default Manifest URLs to http://127.0.0.1:{{.DeliveryPort}} (and derive proxy links from request headers). Serving images to HTTPS clients requires this URL to be behind an SSL certificate (HTTPS).</span>
     </label>
     <label class="field">
       <span>Playback Heartbeat Interval (seconds)</span>

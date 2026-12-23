@@ -194,6 +194,10 @@ func NewDeliveryMux(
 		proxySvc.ServeSubtitles(w, r, user, srv, r.PathValue("itemId"), r.PathValue("mediaSourceId"), r.PathValue("indexAndExt"))
 	}))
 	mux.HandleFunc("GET /{token}/proxy/image/{itemId}/{imageType}", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
+		if !user.EnableImages {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "image delivery disabled"})
+			return
+		}
 		proxySvc.ServeImage(w, r, user, srv, r.PathValue("itemId"), r.PathValue("imageType"))
 	}))
 

@@ -155,10 +155,9 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 	defer mockJF.Close()
 
 	srv, err := st.CreateServer(ctx, store.ServerInput{
-		Name:        "Home",
-		InternalURL: mockJF.URL,
-		PublicURL:   "https://jf.public.example",
-		IsDefault:   true,
+		Name:      "Home",
+		URL:       mockJF.URL,
+		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateServer: %v", err)
@@ -168,7 +167,7 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 		ServerID: srv.ID, DisplayName: "Alice", JellyfinUsername: "alice",
 		JellyfinUserID: "u-alice", JellyfinAccessToken: "alice-jf-token",
 		DeliveryMode: store.DeliveryModeProxied, ShowCatalog: true,
-		EnableSearch: true, EnableSubtitles: true, AllowedLibraryIDs: []string{"lib-movies"},
+		EnableSearch: true, EnableSubtitles: true, EnableImages: true, AllowedLibraryIDs: []string{"lib-movies"},
 		Enabled: true,
 	})
 	if err != nil {
@@ -178,7 +177,7 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 		ServerID: srv.ID, DisplayName: "Bob", JellyfinUsername: "bob",
 		JellyfinUserID: "u-bob", JellyfinAccessToken: "bob-jf-token",
 		DeliveryMode: store.DeliveryModeDirect, ShowCatalog: false,
-		EnableSearch: true, EnableSubtitles: false, AllowedLibraryIDs: []string{"lib-kids"},
+		EnableSearch: true, EnableSubtitles: false, EnableImages: true, AllowedLibraryIDs: []string{"lib-kids"},
 		StreamNamePrefix: "BobJF", Enabled: true,
 	})
 	if err != nil {
@@ -234,7 +233,7 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 	}
 	var cat stremio.CatalogResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &cat)
-	if len(cat.Metas) != 1 || cat.Metas[0].Name != "The Matrix" {
+	if len(cat.Metas) != 1 || cat.Metas[0].Name != "The Matrix" || cat.Metas[0].ID != "tt0133093" {
 		t.Fatalf("unexpected alice catalog: %+v", cat)
 	}
 	if !strings.HasPrefix(cat.Metas[0].Poster, "http://finrelay.internal:7000/"+alice.ManifestToken+"/proxy/image/jf-matrix/Primary") {
@@ -259,7 +258,7 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+bob.ManifestToken+"/catalog/movie/finrelay-movies/search=toy.json", nil))
 	_ = json.Unmarshal(rec.Body.Bytes(), &searchCat)
-	if len(searchCat.Metas) != 1 || !strings.HasPrefix(searchCat.Metas[0].Poster, "https://jf.public.example/Items/jf-toy/Images/Primary") {
+	if len(searchCat.Metas) != 1 || !strings.HasPrefix(searchCat.Metas[0].Poster, mockJF.URL+"/Items/jf-toy/Images/Primary") {
 		t.Fatalf("bob search expected direct JF image URL: %+v", searchCat)
 	}
 
@@ -274,7 +273,7 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/meta/series/tt0903747.json", nil))
 	_ = json.Unmarshal(rec.Body.Bytes(), &metaResp)
-	if rec.Code != http.StatusOK || metaResp.Meta == nil || metaResp.Meta.ID != "tt0903747" || len(metaResp.Meta.Videos) != 1 {
+	if rec.Code != http.StatusOK || metaResp.Meta == nil || metaResp.Meta.ID != "tt0903747" || len(metaResp.Meta.Videos) != 1 || metaResp.Meta.Videos[0].ID != "tt0903747:1:1" {
 		t.Fatalf("alice series meta mismatch: code=%d meta=%+v", rec.Code, metaResp.Meta)
 	}
 
@@ -288,7 +287,7 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 		t.Fatalf("alice stream = %d", rec.Code)
 	}
 	bodyStr := rec.Body.String()
-	if strings.Contains(bodyStr, "alice-jf-token") || strings.Contains(bodyStr, mockJF.URL) || strings.Contains(bodyStr, "jf.public.example") {
+	if strings.Contains(bodyStr, "alice-jf-token") || strings.Contains(bodyStr, mockJF.URL) {
 		t.Fatalf("PROXIED MODE LEAKED JELLYFIN URL OR TOKEN: %s", bodyStr)
 	}
 	var aliceStreams stremio.StreamResponse
@@ -320,7 +319,7 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 		t.Fatalf("expected 2 direct streams for bob, got %d", len(bobStreams.Streams))
 	}
 	u := bobStreams.Streams[0].URL
-	if !strings.HasPrefix(u, "https://jf.public.example/Videos/jf-bb-s1e1/stream?") ||
+	if !strings.HasPrefix(u, mockJF.URL+"/Videos/jf-bb-s1e1/stream?") ||
 		!strings.Contains(u, "api_key=bob-jf-token") ||
 		!strings.Contains(u, "DeviceId="+bob.JellyfinDeviceID) ||
 		!strings.Contains(u, "PlaySessionId=ps-xyz") ||
@@ -363,6 +362,33 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &bobSubs)
 	if len(bobSubs.Subtitles) != 0 {
 		t.Fatalf("bob subtitles should be empty when disabled: %+v", bobSubs.Subtitles)
+	}
+
+	// 5b. Disabling EnableImages omits poster/background/logo/thumbnail and returns 404 on /proxy/image.
+	if _, err := st.UpdateUser(ctx, alice.ID, store.UpdateUserInput{
+		DisplayName: alice.DisplayName, DeliveryMode: alice.DeliveryMode,
+		ShowCatalog: true, EnableSearch: true, EnableSubtitles: true, EnableImages: false, Enabled: true,
+	}); err != nil {
+		t.Fatalf("disable images: %v", err)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/catalog/movie/finrelay-lib-lib-movies.json", nil))
+	var noImgCat stremio.CatalogResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &noImgCat)
+	if len(noImgCat.Metas) != 1 || noImgCat.Metas[0].Poster != "" || noImgCat.Metas[0].Background != "" || noImgCat.Metas[0].Logo != "" {
+		t.Fatalf("expected images omitted when EnableImages=false: %+v", noImgCat.Metas)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/meta/series/tt0903747.json", nil))
+	var noImgMeta stremio.MetaResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &noImgMeta)
+	if noImgMeta.Meta == nil || noImgMeta.Meta.Poster != "" || len(noImgMeta.Meta.Videos) != 1 || noImgMeta.Meta.Videos[0].Thumbnail != "" {
+		t.Fatalf("expected meta & video thumbnails omitted when EnableImages=false: %+v", noImgMeta.Meta)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/proxy/image/jf-matrix/Primary", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on /proxy/image when EnableImages=false, got %d", rec.Code)
 	}
 
 	// 6. Token rotation immediately invalidates old manifest URL.

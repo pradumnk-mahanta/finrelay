@@ -41,13 +41,9 @@ func ResolveDeliveryBaseURL(r *http.Request, _ *store.User, globalDefault string
 	return scheme + "://" + host
 }
 
-// ResolveDirectJellyfinBaseURL chooses the Jellyfin base URL handed to clients in Direct Mode:
-// server PublicURL > server InternalURL.
+// ResolveDirectJellyfinBaseURL returns the configured Jellyfin server URL used in Direct Mode.
 func ResolveDirectJellyfinBaseURL(_ *store.User, srv *store.JellyfinServer) string {
-	if strings.TrimSpace(srv.PublicURL) != "" {
-		return strings.TrimRight(strings.TrimSpace(srv.PublicURL), "/")
-	}
-	return strings.TrimRight(strings.TrimSpace(srv.InternalURL), "/")
+	return strings.TrimRight(strings.TrimSpace(srv.URL), "/")
 }
 
 func firstHeaderValue(raw string) string {

@@ -44,7 +44,7 @@
         const res = await fetch("/api/servers/test", {
           method: "POST",
           headers: apiHeaders(),
-          body: JSON.stringify({ internal_url: urlInput.value }),
+          body: JSON.stringify({ url: urlInput.value }),
         });
         const data = await res.json();
         out.textContent = data.ok

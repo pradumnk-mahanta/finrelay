@@ -59,8 +59,47 @@ func TestMigrationsIdempotent(t *testing.T) {
 	if err := st2.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
-	if count != 1 {
-		t.Fatalf("schema_migrations count = %d, want 1", count)
+	if count != 3 {
+		t.Fatalf("schema_migrations count = %d, want 3", count)
+	}
+
+	// Verify upgrading a v2 database with internal_url/public_url preserves existing server rows.
+	upgradePath := filepath.Join(t.TempDir(), "upgrade.db")
+	stUp1, err := Open(ctx, upgradePath, cipher)
+	if err != nil {
+		t.Fatalf("open upgrade db: %v", err)
+	}
+	if _, err := stUp1.db.ExecContext(ctx, `
+		DROP INDEX IF EXISTS idx_jellyfin_servers_single_default;
+		DROP TABLE jellyfin_servers;
+		CREATE TABLE jellyfin_servers (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			internal_url TEXT NOT NULL,
+			public_url TEXT,
+			is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);
+		INSERT INTO jellyfin_servers (id, name, internal_url, public_url, is_default, created_at, updated_at)
+		VALUES ('srv-old', 'LegacyJF', 'http://192.168.1.5:8096', 'https://jf.legacy.example', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+		DELETE FROM schema_migrations WHERE version = '003_single_server_url.sql';
+	`); err != nil {
+		t.Fatalf("seed legacy schema: %v", err)
+	}
+	_ = stUp1.Close()
+
+	stUp2, err := Open(ctx, upgradePath, cipher)
+	if err != nil {
+		t.Fatalf("reopen upgraded db: %v", err)
+	}
+	defer stUp2.Close()
+	gotSrv, err := stUp2.GetServer(ctx, "srv-old")
+	if err != nil {
+		t.Fatalf("GetServer after upgrade: %v", err)
+	}
+	if gotSrv.Name != "LegacyJF" || gotSrv.URL != "http://192.168.1.5:8096" || !gotSrv.IsDefault {
+		t.Fatalf("unexpected upgraded server row: %+v", gotSrv)
 	}
 }
 
@@ -137,31 +176,33 @@ func TestServersCRUDAndDefaultConstraint(t *testing.T) {
 
 	// Invalid URLs rejected.
 	for _, badURL := range []string{"", "ftp://jf:8096", "http://user:pass@jf:8096", "http://jf:8096?x=1"} {
-		if _, err := st.CreateServer(ctx, ServerInput{Name: "Bad", InternalURL: badURL}); err == nil {
-			t.Fatalf("expected error for bad internal_url %q", badURL)
+		if _, err := st.CreateServer(ctx, ServerInput{Name: "Bad", URL: badURL}); err == nil {
+			t.Fatalf("expected error for bad url %q", badURL)
 		}
 	}
 
 	s1, err := st.CreateServer(ctx, ServerInput{
-		Name:        "Primary",
-		InternalURL: "http://jellyfin:8096/",
-		PublicURL:   "https://jf.example.com/",
-		IsDefault:   true,
+		Name:      "Primary",
+		URL:       "http://jellyfin:8096/",
+		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateServer s1: %v", err)
 	}
-	if s1.InternalURL != "http://jellyfin:8096" || s1.PublicURL != "https://jf.example.com" {
-		t.Fatalf("URLs not normalized: %+v", s1)
+	if s1.URL != "http://jellyfin:8096" {
+		t.Fatalf("URL not normalized: %+v", s1)
 	}
 
 	s2, err := st.CreateServer(ctx, ServerInput{
-		Name:        "Backup",
-		InternalURL: "http://jellyfin-2:8096",
-		IsDefault:   true,
+		Name:      "Backup",
+		URL:       "https://jf.example.com/",
+		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateServer s2: %v", err)
+	}
+	if s2.URL != "https://jf.example.com" {
+		t.Fatalf("HTTPS URL not normalized: %+v", s2)
 	}
 
 	def, err := st.GetDefaultServer(ctx)
@@ -197,9 +238,9 @@ func TestUsersEncryptionIsolationAndTokenRotation(t *testing.T) {
 	st := openTestStore(t)
 
 	srv, err := st.CreateServer(ctx, ServerInput{
-		Name:        "Home",
-		InternalURL: "http://jellyfin:8096",
-		IsDefault:   true,
+		Name:      "Home",
+		URL:       "http://jellyfin:8096",
+		IsDefault: true,
 	})
 	if err != nil {
 		t.Fatalf("CreateServer: %v", err)
@@ -215,6 +256,7 @@ func TestUsersEncryptionIsolationAndTokenRotation(t *testing.T) {
 		ShowCatalog:         true,
 		EnableSearch:        true,
 		EnableSubtitles:     true,
+		EnableImages:        true,
 		AllowedLibraryIDs:   []string{"lib-movies"},
 		Enabled:             true,
 	})

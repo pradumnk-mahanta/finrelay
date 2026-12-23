@@ -136,7 +136,7 @@ func (s *Service) BuildManifest(user *store.User, srv *store.JellyfinServer, vie
 func (s *Service) ServeManifest(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
 	var views []jellyfin.Item
 	if (user.ShowCatalog || user.EnableSearch) && srv != nil && s.jf != nil {
-		fetched, err := s.jf.GetUserViews(r.Context(), srv.InternalURL, credsForUser(user))
+		fetched, err := s.jf.GetUserViews(r.Context(), srv.URL, credsForUser(user))
 		if errors.Is(err, jellyfin.ErrUnauthorized) {
 			if s.onUnauthorized != nil {
 				s.onUnauthorized(r.Context(), user.ID)
@@ -179,7 +179,7 @@ func (s *Service) ServeCatalog(w http.ResponseWriter, r *http.Request, user *sto
 	if parentID != "" {
 		q.ParentIDs = []string{parentID}
 	}
-	resp, err := s.jf.GetItems(r.Context(), srv.InternalURL, creds, q)
+	resp, err := s.jf.GetItems(r.Context(), srv.URL, creds, q)
 	if err != nil {
 		s.handleUpstreamError(r.Context(), w, user, err, CatalogResponse{Metas: []MetaPreview{}})
 		return
@@ -211,7 +211,7 @@ func (s *Service) ServeMeta(w http.ResponseWriter, r *http.Request, user *store.
 	}
 
 	creds := credsForUser(user)
-	item, err := s.jf.GetItem(r.Context(), srv.InternalURL, creds, itemID)
+	item, err := s.jf.GetItem(r.Context(), srv.URL, creds, itemID)
 	if err != nil {
 		if errors.Is(err, jellyfin.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, MetaResponse{Meta: nil})
@@ -228,7 +228,7 @@ func (s *Service) ServeMeta(w http.ResponseWriter, r *http.Request, user *store.
 	}
 
 	if mediaType == "series" {
-		episodes, err := s.jf.GetEpisodes(r.Context(), srv.InternalURL, creds, item.ID, nil)
+		episodes, err := s.jf.GetEpisodes(r.Context(), srv.URL, creds, item.ID, nil)
 		if err != nil {
 			s.handleUpstreamError(r.Context(), w, user, err, MetaResponse{Meta: nil})
 			return
@@ -242,16 +242,22 @@ func (s *Service) ServeMeta(w http.ResponseWriter, r *http.Request, user *store.
 			if ep.IndexNumber != nil {
 				episode = *ep.IndexNumber
 			}
+			videoID := "jf:" + ep.ID
+			if !strings.HasPrefix(meta.ID, "jf:") {
+				videoID = fmt.Sprintf("%s:%d:%d", meta.ID, season, episode)
+			}
 			v := Video{
-				ID:       "jf:" + ep.ID,
+				ID:       videoID,
 				Title:    ep.Name,
 				Season:   season,
 				Episode:  episode,
 				Overview: ep.Overview,
 				Released: formatReleased(ep.PremiereDate),
 			}
-			if tag := ep.ImageTags["Primary"]; tag != "" {
-				v.Thumbnail = buildImageURL(deliveryBase, jfDirectBase, user, ep.ID, "Primary", tag, 640)
+			if user.EnableImages {
+				if tag := ep.ImageTags["Primary"]; tag != "" {
+					v.Thumbnail = buildImageURL(deliveryBase, jfDirectBase, user, ep.ID, "Primary", tag, 640)
+				}
 			}
 			meta.Videos = append(meta.Videos, v)
 		}
@@ -279,7 +285,7 @@ func (s *Service) ServeStream(w http.ResponseWriter, r *http.Request, user *stor
 	}
 
 	creds := credsForUser(user)
-	info, err := s.jf.GetPlaybackInfo(r.Context(), srv.InternalURL, creds, itemID)
+	info, err := s.jf.GetPlaybackInfo(r.Context(), srv.URL, creds, itemID)
 	if err != nil {
 		if errors.Is(err, jellyfin.ErrNotFound) {
 			writeJSON(w, http.StatusOK, StreamResponse{Streams: []Stream{}})
@@ -345,7 +351,7 @@ func (s *Service) ServeSubtitles(w http.ResponseWriter, r *http.Request, user *s
 	}
 
 	creds := credsForUser(user)
-	info, err := s.jf.GetPlaybackInfo(r.Context(), srv.InternalURL, creds, itemID)
+	info, err := s.jf.GetPlaybackInfo(r.Context(), srv.URL, creds, itemID)
 	if err != nil {
 		if errors.Is(err, jellyfin.ErrNotFound) {
 			writeJSON(w, http.StatusOK, SubtitlesResponse{Subtitles: []Subtitle{}})
@@ -468,9 +474,9 @@ func (s *Service) ServeWatchStatePush(w http.ResponseWriter, r *http.Request, us
 			Played:     ev.Played,
 		})
 	case "played":
-		err = s.jf.MarkItemPlayed(r.Context(), srv.InternalURL, creds, itemID)
+		err = s.jf.MarkItemPlayed(r.Context(), srv.URL, creds, itemID)
 	case "unplayed":
-		err = s.jf.MarkItemUnplayed(r.Context(), srv.InternalURL, creds, itemID)
+		err = s.jf.MarkItemUnplayed(r.Context(), srv.URL, creds, itemID)
 	}
 
 	if err != nil {
@@ -657,9 +663,22 @@ func parseCatalogExtra(raw string) (string, int) {
 	return search, skip
 }
 
+func preferredStremioID(item jellyfin.Item) string {
+	if imdb := item.ProviderID("imdb"); imdb != "" {
+		return strings.ToLower(imdb)
+	}
+	if tmdb := item.ProviderID("tmdb"); tmdb != "" {
+		return "tmdb:" + tmdb
+	}
+	if tvdb := item.ProviderID("tvdb"); tvdb != "" {
+		return "tvdb:" + tvdb
+	}
+	return "jf:" + item.ID
+}
+
 func mapMetaPreview(item jellyfin.Item, mediaType, deliveryBase, jfDirectBase string, user *store.User) MetaPreview {
 	mp := MetaPreview{
-		ID:          "jf:" + item.ID,
+		ID:          preferredStremioID(item),
 		Type:        mediaType,
 		Name:        item.Name,
 		PosterShape: "poster",
@@ -672,23 +691,25 @@ func mapMetaPreview(item jellyfin.Item, mediaType, deliveryBase, jfDirectBase st
 	if item.CommunityRating > 0 {
 		mp.IMDbRating = fmt.Sprintf("%.1f", item.CommunityRating)
 	}
-	if tag := item.ImageTags["Primary"]; tag != "" {
-		mp.Poster = buildImageURL(deliveryBase, jfDirectBase, user, item.ID, "Primary", tag, 400)
-	}
-	if tag := item.ImageTags["Logo"]; tag != "" {
-		mp.Logo = buildImageURL(deliveryBase, jfDirectBase, user, item.ID, "Logo", tag, 600)
-	} else if item.ParentLogoImageTag != "" {
-		mp.Logo = buildImageURL(deliveryBase, jfDirectBase, user, item.ID, "Logo", item.ParentLogoImageTag, 600)
-	}
-	if len(item.BackdropImageTags) > 0 {
-		mp.Background = buildImageURL(deliveryBase, jfDirectBase, user, item.ID, "Backdrop", item.BackdropImageTags[0], 1280)
+	if user.EnableImages {
+		if tag := item.ImageTags["Primary"]; tag != "" {
+			mp.Poster = buildImageURL(deliveryBase, jfDirectBase, user, item.ID, "Primary", tag, 400)
+		}
+		if tag := item.ImageTags["Logo"]; tag != "" {
+			mp.Logo = buildImageURL(deliveryBase, jfDirectBase, user, item.ID, "Logo", tag, 600)
+		} else if item.ParentLogoImageTag != "" {
+			mp.Logo = buildImageURL(deliveryBase, jfDirectBase, user, item.ID, "Logo", item.ParentLogoImageTag, 600)
+		}
+		if len(item.BackdropImageTags) > 0 {
+			mp.Background = buildImageURL(deliveryBase, jfDirectBase, user, item.ID, "Backdrop", item.BackdropImageTags[0], 1280)
+		}
 	}
 	return mp
 }
 
 func mapMetaDetail(item jellyfin.Item, mediaType, deliveryBase, jfDirectBase string, user *store.User) MetaDetail {
 	md := MetaDetail{
-		ID:          "jf:" + item.ID,
+		ID:          preferredStremioID(item),
 		Type:        mediaType,
 		Name:        item.Name,
 		PosterShape: "poster",
@@ -708,16 +729,18 @@ func mapMetaDetail(item jellyfin.Item, mediaType, deliveryBase, jfDirectBase str
 			md.Runtime = fmt.Sprintf("%d min", minutes)
 		}
 	}
-	if tag := item.ImageTags["Primary"]; tag != "" {
-		md.Poster = buildImageURL(deliveryBase, jfDirectBase, user, item.ID, "Primary", tag, 600)
-	}
-	if tag := item.ImageTags["Logo"]; tag != "" {
-		md.Logo = buildImageURL(deliveryBase, jfDirectBase, user, item.ID, "Logo", tag, 800)
-	} else if item.ParentLogoImageTag != "" {
-		md.Logo = buildImageURL(deliveryBase, jfDirectBase, user, item.ID, "Logo", item.ParentLogoImageTag, 800)
-	}
-	if len(item.BackdropImageTags) > 0 {
-		md.Background = buildImageURL(deliveryBase, jfDirectBase, user, item.ID, "Backdrop", item.BackdropImageTags[0], 1920)
+	if user.EnableImages {
+		if tag := item.ImageTags["Primary"]; tag != "" {
+			md.Poster = buildImageURL(deliveryBase, jfDirectBase, user, item.ID, "Primary", tag, 600)
+		}
+		if tag := item.ImageTags["Logo"]; tag != "" {
+			md.Logo = buildImageURL(deliveryBase, jfDirectBase, user, item.ID, "Logo", tag, 800)
+		} else if item.ParentLogoImageTag != "" {
+			md.Logo = buildImageURL(deliveryBase, jfDirectBase, user, item.ID, "Logo", item.ParentLogoImageTag, 800)
+		}
+		if len(item.BackdropImageTags) > 0 {
+			md.Background = buildImageURL(deliveryBase, jfDirectBase, user, item.ID, "Backdrop", item.BackdropImageTags[0], 1920)
+		}
 	}
 	for _, p := range item.People {
 		switch strings.ToLower(p.Type) {
@@ -952,5 +975,7 @@ func shortID(id string) string {
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(payload)
 }

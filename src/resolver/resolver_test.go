@@ -94,7 +94,7 @@ func TestResolverCachingIsolationAndExpiry(t *testing.T) {
 	}))
 	defer mock.Close()
 
-	srv := &store.JellyfinServer{ID: "srv-1", InternalURL: mock.URL}
+	srv := &store.JellyfinServer{ID: "srv-1", URL: mock.URL}
 	alice := &store.User{
 		ID: "alice", ServerID: "srv-1", DisplayName: "Alice",
 		JellyfinUserID: "u-alice", JellyfinAccessToken: "tok-a", JellyfinDeviceID: "dev-a",

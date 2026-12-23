@@ -121,20 +121,18 @@ func (a *adminApp) handleAPIServersList(w http.ResponseWriter, r *http.Request) 
 
 func (a *adminApp) handleAPIServerCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name        string `json:"name"`
-		InternalURL string `json:"internal_url"`
-		PublicURL   string `json:"public_url"`
-		IsDefault   bool   `json:"is_default"`
+		Name      string `json:"name"`
+		URL       string `json:"url"`
+		IsDefault bool   `json:"is_default"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 		return
 	}
 	srv, err := a.st.CreateServer(r.Context(), store.ServerInput{
-		Name:        req.Name,
-		InternalURL: req.InternalURL,
-		PublicURL:   req.PublicURL,
-		IsDefault:   req.IsDefault,
+		Name:      req.Name,
+		URL:       req.URL,
+		IsDefault: req.IsDefault,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -146,20 +144,18 @@ func (a *adminApp) handleAPIServerCreate(w http.ResponseWriter, r *http.Request)
 func (a *adminApp) handleAPIServerUpdate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
-		Name        string `json:"name"`
-		InternalURL string `json:"internal_url"`
-		PublicURL   string `json:"public_url"`
-		IsDefault   bool   `json:"is_default"`
+		Name      string `json:"name"`
+		URL       string `json:"url"`
+		IsDefault bool   `json:"is_default"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 		return
 	}
 	srv, err := a.st.UpdateServer(r.Context(), id, store.ServerInput{
-		Name:        req.Name,
-		InternalURL: req.InternalURL,
-		PublicURL:   req.PublicURL,
-		IsDefault:   req.IsDefault,
+		Name:      req.Name,
+		URL:       req.URL,
+		IsDefault: req.IsDefault,
 	})
 	if errors.Is(err, store.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "server not found"})
@@ -199,7 +195,7 @@ func (a *adminApp) handleAPIServerTestID(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load server"})
 		return
 	}
-	info, err := a.jf.GetPublicSystemInfo(r.Context(), srv.InternalURL)
+	info, err := a.jf.GetPublicSystemInfo(r.Context(), srv.URL)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -214,13 +210,13 @@ func (a *adminApp) handleAPIServerTestID(w http.ResponseWriter, r *http.Request)
 
 func (a *adminApp) handleAPIServerTestURL(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		InternalURL string `json:"internal_url"`
+		URL string `json:"url"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 		return
 	}
-	info, err := a.jf.GetPublicSystemInfo(r.Context(), strings.TrimRight(strings.TrimSpace(req.InternalURL), "/"))
+	info, err := a.jf.GetPublicSystemInfo(r.Context(), strings.TrimRight(strings.TrimSpace(req.URL), "/"))
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -276,6 +272,7 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 		ShowCatalog      *bool              `json:"show_catalog"`
 		EnableSearch     *bool              `json:"enable_search"`
 		EnableSubtitles  *bool              `json:"enable_subtitles"`
+		EnableImages     *bool              `json:"enable_images"`
 		StreamNamePrefix string             `json:"stream_name_prefix"`
 		Enabled          *bool              `json:"enabled"`
 	}
@@ -306,7 +303,7 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 		displayName = strings.TrimSpace(req.JellyfinUsername)
 	}
 
-	auth, err := a.jf.AuthenticateByName(ctx, srv.InternalURL, deviceID, "FinRelay", req.JellyfinUsername, req.JellyfinPassword)
+	auth, err := a.jf.AuthenticateByName(ctx, srv.URL, deviceID, "FinRelay", req.JellyfinUsername, req.JellyfinPassword)
 	// Discard plaintext password immediately.
 	req.JellyfinPassword = ""
 	if err != nil {
@@ -327,7 +324,7 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	showCatalog, enableSearch, enableSubs, enabled := true, true, true, true
+	showCatalog, enableSearch, enableSubs, enableImages, enabled := true, true, true, true, true
 	if req.ShowCatalog != nil {
 		showCatalog = *req.ShowCatalog
 	}
@@ -336,6 +333,9 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.EnableSubtitles != nil {
 		enableSubs = *req.EnableSubtitles
+	}
+	if req.EnableImages != nil {
+		enableImages = *req.EnableImages
 	}
 	if req.Enabled != nil {
 		enabled = *req.Enabled
@@ -353,6 +353,7 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 		ShowCatalog:               showCatalog,
 		EnableSearch:              enableSearch,
 		EnableSubtitles:           enableSubs,
+		EnableImages:              enableImages,
 		AllowedLibraryIDs:         []string{},
 		StreamNamePrefix:          req.StreamNamePrefix,
 		Enabled:                   enabled,
@@ -375,6 +376,7 @@ func (a *adminApp) handleAPIUserUpdate(w http.ResponseWriter, r *http.Request) {
 		ShowCatalog      bool               `json:"show_catalog"`
 		EnableSearch     bool               `json:"enable_search"`
 		EnableSubtitles  bool               `json:"enable_subtitles"`
+		EnableImages     *bool              `json:"enable_images"`
 		StreamNamePrefix string             `json:"stream_name_prefix"`
 		Enabled          bool               `json:"enabled"`
 	}
@@ -383,6 +385,10 @@ func (a *adminApp) handleAPIUserUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	enableImages := true
+	if req.EnableImages != nil {
+		enableImages = *req.EnableImages
+	}
 	u, err := a.st.UpdateUser(ctx, id, store.UpdateUserInput{
 		DisplayName:               req.DisplayName,
 		DeliveryMode:              req.DeliveryMode,
@@ -391,6 +397,7 @@ func (a *adminApp) handleAPIUserUpdate(w http.ResponseWriter, r *http.Request) {
 		ShowCatalog:               req.ShowCatalog,
 		EnableSearch:              req.EnableSearch,
 		EnableSubtitles:           req.EnableSubtitles,
+		EnableImages:              enableImages,
 		AllowedLibraryIDs:         []string{},
 		StreamNamePrefix:          req.StreamNamePrefix,
 		Enabled:                   req.Enabled,
@@ -478,7 +485,7 @@ func (a *adminApp) handleAPIUserReauth(w http.ResponseWriter, r *http.Request) {
 		username = u.JellyfinUsername
 	}
 
-	auth, err := a.jf.AuthenticateByName(ctx, srv.InternalURL, u.JellyfinDeviceID, "FinRelay", username, req.JellyfinPassword)
+	auth, err := a.jf.AuthenticateByName(ctx, srv.URL, u.JellyfinDeviceID, "FinRelay", username, req.JellyfinPassword)
 	req.JellyfinPassword = ""
 	if err != nil {
 		if errors.Is(err, jellyfin.ErrUnauthorized) {

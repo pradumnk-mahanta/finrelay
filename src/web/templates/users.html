@@ -16,7 +16,7 @@
       <span>Jellyfin Server</span>
       <select name="server_id" required>
         {{range .Servers}}
-        <option value="{{.ID}}" {{if .IsDefault}}selected{{end}}>{{.Name}} ({{.InternalURL}})</option>
+        <option value="{{.ID}}" {{if .IsDefault}}selected{{end}}>{{.Name}} ({{.URL}})</option>
         {{end}}
       </select>
     </label>
@@ -47,7 +47,9 @@
       <label class="checkbox-field"><input type="checkbox" name="show_catalog" checked><span>Show Discover/Home Catalogs</span></label>
       <label class="checkbox-field"><input type="checkbox" name="enable_search" checked><span>Enable Search</span></label>
       <label class="checkbox-field"><input type="checkbox" name="enable_subtitles" checked><span>Enable Subtitles</span></label>
+      <label class="checkbox-field"><input type="checkbox" name="enable_images" checked><span>Enable Images</span></label>
     </div>
+    <p class="hint full-span">Note: Images require the server serving them (FinRelay in Proxied Mode, or Jellyfin in Direct Mode) to be behind an SSL certificate (HTTPS) when accessed from HTTPS clients.</p>
     <div class="form-actions">
       <button type="submit" class="btn btn-primary">Authenticate &amp; Add User</button>
     </div>

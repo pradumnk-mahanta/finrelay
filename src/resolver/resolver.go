@@ -231,14 +231,14 @@ func (r *Resolver) Resolve(ctx context.Context, user *store.User, srv *store.Jel
 	}
 
 	lookupKey := string(parsed.Kind) + ":" + strings.ToLower(parsed.BaseID)
-	baseItemID, err := r.lookupBaseItemID(ctx, srv.InternalURL, creds, user.ID, srv.ID, jfType, lookupKey)
+	baseItemID, err := r.lookupBaseItemID(ctx, srv.URL, creds, user.ID, srv.ID, jfType, lookupKey)
 	if err != nil {
 		return "", parsed, err
 	}
 
 	resolvedID := baseItemID
 	if parsed.Season != nil && parsed.Episode != nil {
-		episodes, err := r.jf.GetEpisodes(ctx, srv.InternalURL, creds, baseItemID, parsed.Season)
+		episodes, err := r.jf.GetEpisodes(ctx, srv.URL, creds, baseItemID, parsed.Season)
 		if err != nil {
 			if errors.Is(err, jellyfin.ErrNotFound) {
 				return "", parsed, ErrNotFound

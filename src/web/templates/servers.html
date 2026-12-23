@@ -2,7 +2,7 @@
 <div class="page-head">
   <div>
     <h1>Jellyfin Servers</h1>
-    <p class="subtitle">Configure internal URLs for API/proxy calls and optional public URLs for Direct Mode.</p>
+    <p class="subtitle">Configure your Jellyfin server name and URL (HTTP or HTTPS).</p>
   </div>
 </div>
 
@@ -11,18 +11,14 @@
   <form method="post" action="/servers" class="form-grid">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <label class="field">
-      <span>Name</span>
+      <span>Server Name</span>
       <input type="text" name="name" placeholder="Home Jellyfin" required>
     </label>
     <label class="field">
-      <span>Internal URL</span>
-      <input type="url" name="internal_url" id="new-server-url" placeholder="http://jellyfin:8096" required>
+      <span>Server URL</span>
+      <input type="url" name="url" id="new-server-url" placeholder="http://jellyfin:8096 or https://jf.example.com" required>
     </label>
-    <label class="field">
-      <span>Public / Direct URL (optional)</span>
-      <input type="url" name="public_url" placeholder="https://jf.example.com">
-    </label>
-    <label class="checkbox-field">
+    <label class="checkbox-field full-span">
       <input type="checkbox" name="is_default" checked>
       <span>Set as default server</span>
     </label>
@@ -55,18 +51,14 @@
       <form method="post" action="/servers/{{.ID}}/update" class="form-grid">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
         <label class="field">
-          <span>Name</span>
+          <span>Server Name</span>
           <input type="text" name="name" value="{{.Name}}" required>
         </label>
         <label class="field">
-          <span>Internal URL</span>
-          <input type="url" name="internal_url" value="{{.InternalURL}}" required>
+          <span>Server URL</span>
+          <input type="url" name="url" value="{{.URL}}" placeholder="http://jellyfin:8096 or https://jf.example.com" required>
         </label>
-        <label class="field">
-          <span>Public / Direct URL</span>
-          <input type="url" name="public_url" value="{{.PublicURL}}">
-        </label>
-        <label class="checkbox-field">
+        <label class="checkbox-field full-span">
           <input type="checkbox" name="is_default" {{if .IsDefault}}checked{{end}}>
           <span>Default server</span>
         </label>

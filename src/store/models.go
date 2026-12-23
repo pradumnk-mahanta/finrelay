@@ -60,13 +60,12 @@ type AdminSession struct {
 
 // JellyfinServer represents a configured upstream Jellyfin instance.
 type JellyfinServer struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	InternalURL string    `json:"internal_url"`
-	PublicURL   string    `json:"public_url,omitempty"`
-	IsDefault   bool      `json:"is_default"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	URL       string    `json:"url"`
+	IsDefault bool      `json:"is_default"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // User maps a FinRelay manifest token to an individual Jellyfin user account.
@@ -88,6 +87,7 @@ type User struct {
 	ShowCatalog               bool         `json:"show_catalog"`
 	EnableSearch              bool         `json:"enable_search"`
 	EnableSubtitles           bool         `json:"enable_subtitles"`
+	EnableImages              bool         `json:"enable_images"`
 	AllowedLibraryIDs         []string     `json:"allowed_library_ids"`
 	StreamNamePrefix          string       `json:"stream_name_prefix,omitempty"`
 	Enabled                   bool         `json:"enabled"`

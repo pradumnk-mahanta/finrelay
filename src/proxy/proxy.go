@@ -86,7 +86,7 @@ func (s *Service) ServeStream(w http.ResponseWriter, r *http.Request, user *stor
 	q.Set("static", "true")
 	q.Set("mediaSourceId", mediaSourceID)
 	upstreamURL := fmt.Sprintf("%s/Videos/%s/stream?%s",
-		strings.TrimRight(srv.InternalURL, "/"),
+		strings.TrimRight(srv.URL, "/"),
 		url.PathEscape(itemID),
 		q.Encode(),
 	)
@@ -182,7 +182,7 @@ func (s *Service) ServeSubtitles(w http.ResponseWriter, r *http.Request, user *s
 	}
 
 	upstreamURL := fmt.Sprintf("%s/Videos/%s/%s/Subtitles/%d/0/Stream.%s",
-		strings.TrimRight(srv.InternalURL, "/"),
+		strings.TrimRight(srv.URL, "/"),
 		url.PathEscape(itemID),
 		url.PathEscape(mediaSourceID),
 		streamIndex,
@@ -244,7 +244,7 @@ func (s *Service) ServeImage(w http.ResponseWriter, r *http.Request, user *store
 
 	q := filterImageQuery(r.URL.Query())
 	upstreamURL := fmt.Sprintf("%s/Items/%s/Images/%s",
-		strings.TrimRight(srv.InternalURL, "/"),
+		strings.TrimRight(srv.URL, "/"),
 		url.PathEscape(itemID),
 		canonicalType,
 	)

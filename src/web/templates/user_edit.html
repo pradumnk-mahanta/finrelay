@@ -51,12 +51,14 @@
         <input type="text" name="stream_name_prefix" value="{{.EditUser.StreamNamePrefix}}" placeholder="FinRelay">
       </label>
       <div class="checkbox-row">
-        <label class="checkbox-field"><input type="checkbox" name="show_catalog" {{if .EditUser.ShowCatalog}}checked{{end}}><span>Show Discover/Home Catalogs (one catalog per accessible Jellyfin library)</span></label>
+        <label class="checkbox-field"><input type="checkbox" name="show_catalog" {{if .EditUser.ShowCatalog}}checked{{end}}><span>Show Discover/Home Catalogs</span></label>
         <label class="checkbox-field"><input type="checkbox" name="enable_search" {{if .EditUser.EnableSearch}}checked{{end}}><span>Enable Search</span></label>
         <label class="checkbox-field"><input type="checkbox" name="enable_subtitles" {{if .EditUser.EnableSubtitles}}checked{{end}}><span>Enable Subtitles</span></label>
+        <label class="checkbox-field"><input type="checkbox" name="enable_images" {{if .EditUser.EnableImages}}checked{{end}}><span>Enable Images</span></label>
       </div>
       <div class="full-span">
-        <p class="muted small">Server URLs and library access are derived automatically from the configured Jellyfin server and this user's Jellyfin permissions.</p>
+        <p class="hint">Images require the server serving them (FinRelay in Proxied Mode, or Jellyfin in Direct Mode) to be behind an SSL certificate (HTTPS) when accessed from HTTPS clients. If disabled, item detail views can use AIOStreams' metadata provider, while catalog home-screen cards will omit posters.</p>
+        <p class="muted small">Server URL and library access are derived automatically from the configured Jellyfin server and this user's Jellyfin permissions.</p>
       </div>
       <div class="form-actions form-actions-end">
         <button type="submit" class="btn btn-primary btn-uniform">Save Settings</button>

@@ -103,12 +103,13 @@ curl http://localhost:7000/health
 1. Attach `finrelay`, `jellyfin`, and `aiostreams` to the same Docker bridge network (see the commented `networks:` block in [docker-compose.yml](./docker-compose.yml)).
 2. Keep the Admin Dashboard (`7001`) bound to `127.0.0.1`, LAN, or VPN — never expose it publicly alongside the delivery port.
 3. Open `http://localhost:7001` and complete first-run setup (or set `FINRELAY_ADMIN_USER` / `FINRELAY_ADMIN_PASSWORD`).
-4. Under **Servers**, add Jellyfin with **Internal URL** `http://jellyfin:8096` (and an optional **Public URL** such as `https://jf.example.com` if you use **Direct Mode** with external Stremio clients). Click **Test Connection**.
+4. Under **Servers**, add Jellyfin with **Server Name** and **Server URL** (HTTP or HTTPS, e.g., `http://jellyfin:8096` or `https://jf.example.com`). Click **Test Connection**.
 5. Under **Users**, authenticate each user with their Jellyfin username/password (passwords are discarded immediately; only AES-256-GCM encrypted `AccessToken`s are stored). Choose **Proxied** (recommended for playback logging and private credentials) or **Direct**.
-6. Copy the user's **Internal / AIOStreams Manifest URL** (`http://finrelay:7000/{token}/manifest.json`) and add it under **Custom Addons** in AIOStreams. Use **Configure & Test → Lookup Tester** to inspect the exact Stremio stream/subtitle JSON.
+6. Copy the user's **Manifest URL** (`http://127.0.0.1:7000/{token}/manifest.json` by default, or based on **Public Delivery URL** in **Settings**) and add it under **Custom Addons** in AIOStreams. Use **Configure & Test → Lookup Tester** to inspect the exact Stremio stream/subtitle JSON.
 
 ### Reverse Proxy & Public URLs
-- If Stremio clients reach FinRelay directly through Caddy, Traefik, or Nginx, forward `X-Forwarded-Proto` and `X-Forwarded-Host` (or explicitly set **Default Public Delivery Base URL** in **Settings** / per-user overrides).
+- If Stremio clients reach FinRelay directly through Caddy, Traefik, or Nginx, forward `X-Forwarded-Proto` and `X-Forwarded-Host` (or explicitly set **Public Delivery URL** in **Settings**).
+- **Images & SSL:** Serving images to HTTPS clients (such as AIOStreams or Stremio web) requires the image-serving URL — FinRelay's **Public Delivery URL** in **Proxied Mode**, or your Jellyfin **Server URL** in **Direct Mode** — to be behind an SSL certificate (HTTPS). If **Enable Images** is disabled, item detail views can use AIOStreams' metadata provider while catalog home-screen cards omit FinRelay posters.
 - Ensure your reverse proxy routes only port `7000` publicly and leaves buffering disabled on `/proxy/stream/` paths so seeking and `Range` streaming stay instantaneous.
 
 ### Troubleshooting

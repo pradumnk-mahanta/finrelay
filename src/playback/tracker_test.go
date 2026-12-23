@@ -88,7 +88,7 @@ func TestTrackerCoalescesRangesGraceAndSwitch(t *testing.T) {
 		ID: "u1", DisplayName: "Alice",
 		JellyfinUserID: "jf-u1", JellyfinAccessToken: "tok1", JellyfinDeviceID: "dev1",
 	}
-	srv := &store.JellyfinServer{ID: "s1", InternalURL: mock.URL}
+	srv := &store.JellyfinServer{ID: "s1", URL: mock.URL}
 
 	// Tiny probe below threshold must NOT start playback.
 	probe := tr.BeginStream(StreamTarget{User: user, Server: srv, ItemID: "item1", MediaSourceID: "ms1", RangeStart: 0})
@@ -201,7 +201,7 @@ func TestTrackerShutdownAndUnauthorized(t *testing.T) {
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 
-	srv := &store.JellyfinServer{ID: "s1", InternalURL: mock.URL}
+	srv := &store.JellyfinServer{ID: "s1", URL: mock.URL}
 	uOK := &store.User{ID: "u-ok", DisplayName: "OK", JellyfinUserID: "jf-ok", JellyfinAccessToken: "valid", JellyfinDeviceID: "d1"}
 	uBad := &store.User{ID: "u-bad", DisplayName: "Bad", JellyfinUserID: "jf-bad", JellyfinAccessToken: "revoked", JellyfinDeviceID: "d2"}
 

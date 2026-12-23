@@ -25,6 +25,7 @@ type CreateUserInput struct {
 	ShowCatalog               bool
 	EnableSearch              bool
 	EnableSubtitles           bool
+	EnableImages              bool
 	AllowedLibraryIDs         []string
 	StreamNamePrefix          string
 	Enabled                   bool
@@ -39,6 +40,7 @@ type UpdateUserInput struct {
 	ShowCatalog               bool
 	EnableSearch              bool
 	EnableSubtitles           bool
+	EnableImages              bool
 	AllowedLibraryIDs         []string
 	StreamNamePrefix          string
 	Enabled                   bool
@@ -49,7 +51,7 @@ const userSelectColumns = `
 	jellyfin_access_token_enc, jellyfin_device_id, auth_status,
 	manifest_token_enc, manifest_token_hash, delivery_mode,
 	delivery_base_url_override, direct_jellyfin_url_override,
-	show_catalog, enable_search, enable_subtitles,
+	show_catalog, enable_search, enable_subtitles, enable_images,
 	allowed_library_ids, stream_name_prefix, enabled,
 	last_seen_at, created_at, updated_at
 `
@@ -123,15 +125,15 @@ func (s *Store) CreateUser(ctx context.Context, in CreateUserInput) (*User, erro
 			jellyfin_access_token_enc, jellyfin_device_id, auth_status,
 			manifest_token_enc, manifest_token_hash, delivery_mode,
 			delivery_base_url_override, direct_jellyfin_url_override,
-			show_catalog, enable_search, enable_subtitles,
+			show_catalog, enable_search, enable_subtitles, enable_images,
 			allowed_library_ids, stream_name_prefix, enabled,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, in.ServerID, displayName, strings.TrimSpace(in.JellyfinUsername), strings.TrimSpace(in.JellyfinUserID),
 		jfTokenEnc, deviceID, string(AuthStatusActive),
 		manifestTokenEnc, manifestTokenHash, string(in.DeliveryMode),
 		nullString(deliveryOverride), nullString(directOverride),
-		boolToInt(in.ShowCatalog), boolToInt(in.EnableSearch), boolToInt(in.EnableSubtitles),
+		boolToInt(in.ShowCatalog), boolToInt(in.EnableSearch), boolToInt(in.EnableSubtitles), boolToInt(in.EnableImages),
 		string(libsJSON), nullString(in.StreamNamePrefix), boolToInt(in.Enabled),
 		nowStr, nowStr,
 	); err != nil {
@@ -161,6 +163,7 @@ func (s *Store) CreateUser(ctx context.Context, in CreateUserInput) (*User, erro
 		ShowCatalog:               in.ShowCatalog,
 		EnableSearch:              in.EnableSearch,
 		EnableSubtitles:           in.EnableSubtitles,
+		EnableImages:              in.EnableImages,
 		AllowedLibraryIDs:         append([]string{}, libs...),
 		StreamNamePrefix:          strings.TrimSpace(in.StreamNamePrefix),
 		Enabled:                   in.Enabled,
@@ -249,13 +252,13 @@ func (s *Store) UpdateUser(ctx context.Context, id string, in UpdateUserInput) (
 		`UPDATE users SET
 			display_name = ?, delivery_mode = ?,
 			delivery_base_url_override = ?, direct_jellyfin_url_override = ?,
-			show_catalog = ?, enable_search = ?, enable_subtitles = ?,
+			show_catalog = ?, enable_search = ?, enable_subtitles = ?, enable_images = ?,
 			allowed_library_ids = ?, stream_name_prefix = ?, enabled = ?,
 			updated_at = ?
 		 WHERE id = ?`,
 		displayName, string(in.DeliveryMode),
 		nullString(deliveryOverride), nullString(directOverride),
-		boolToInt(in.ShowCatalog), boolToInt(in.EnableSearch), boolToInt(in.EnableSubtitles),
+		boolToInt(in.ShowCatalog), boolToInt(in.EnableSearch), boolToInt(in.EnableSubtitles), boolToInt(in.EnableImages),
 		string(libsJSON), nullString(in.StreamNamePrefix), boolToInt(in.Enabled),
 		formatTime(time.Now().UTC()), id,
 	)
@@ -389,7 +392,7 @@ func (s *Store) scanAndDecryptUser(row rowScanner) (*User, error) {
 	var jfTokenEnc, manifestTokenEnc string
 	var authStatus, deliveryMode, libsJSON string
 	var deliveryOverride, directOverride, streamPrefix, lastSeenStr sql.NullString
-	var showCatalog, enableSearch, enableSubtitles, enabled int
+	var showCatalog, enableSearch, enableSubtitles, enableImages, enabled int
 	var createdStr, updatedStr string
 
 	err := row.Scan(
@@ -397,7 +400,7 @@ func (s *Store) scanAndDecryptUser(row rowScanner) (*User, error) {
 		&jfTokenEnc, &u.JellyfinDeviceID, &authStatus,
 		&manifestTokenEnc, &u.ManifestTokenHash, &deliveryMode,
 		&deliveryOverride, &directOverride,
-		&showCatalog, &enableSearch, &enableSubtitles,
+		&showCatalog, &enableSearch, &enableSubtitles, &enableImages,
 		&libsJSON, &streamPrefix, &enabled,
 		&lastSeenStr, &createdStr, &updatedStr,
 	)
@@ -415,6 +418,7 @@ func (s *Store) scanAndDecryptUser(row rowScanner) (*User, error) {
 	u.ShowCatalog = showCatalog == 1
 	u.EnableSearch = enableSearch == 1
 	u.EnableSubtitles = enableSubtitles == 1
+	u.EnableImages = enableImages == 1
 	u.StreamNamePrefix = streamPrefix.String
 	u.Enabled = enabled == 1
 

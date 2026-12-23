@@ -118,7 +118,7 @@ See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for the full language eva
   - `FINRELAY_SECRET_KEY` (optional; auto-generated & persisted in `FINRELAY_DATA_DIR` if omitted)
   - `FINRELAY_LOG_LEVEL` (`debug`, `info`, `warn`, `error`; default `info`)
   - `FINRELAY_ADMIN_USER` / `FINRELAY_ADMIN_PASSWORD` (optional bootstrap credentials for headless Docker deploys)
-- **Dynamic Runtime Config in SQLite:** Jellyfin server URLs (internal & optional public), users, Jellyfin tokens, manifest tokens, delivery modes, library filters, and catalog toggles live in SQLite and are managed through the Admin Dashboard without container restarts.
+- **Dynamic Runtime Config in SQLite:** Jellyfin servers (name and HTTP/HTTPS URL), users, Jellyfin tokens, manifest tokens, delivery modes, image toggle, and catalog toggles live in SQLite and are managed through the Admin Dashboard without container restarts.
 - **Structured Logging:** JSON or clean structured key-value logs to `stdout`, with request IDs and user labels (never raw tokens).
 - **Graceful Shutdown:** Handle `SIGINT`/`SIGTERM` cleanly — flush active playback `Stopped` reports to Jellyfin, drain HTTP servers with a timeout, and close SQLite cleanly.
 

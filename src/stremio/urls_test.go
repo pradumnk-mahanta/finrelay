@@ -50,14 +50,14 @@ func TestResolveDeliveryBaseURLPrecedenceAndSanitization(t *testing.T) {
 }
 
 func TestResolveDirectJellyfinBaseURLPrecedence(t *testing.T) {
-	srv := &store.JellyfinServer{InternalURL: "http://jellyfin:8096", PublicURL: "https://jf.example.com/"}
+	srv := &store.JellyfinServer{URL: "https://jf.example.com/"}
 	if got := ResolveDirectJellyfinBaseURL(&store.User{}, srv); got != "https://jf.example.com" {
-		t.Errorf("public URL = %q", got)
+		t.Errorf("server URL = %q", got)
 	}
-	if got := ResolveDirectJellyfinBaseURL(&store.User{}, &store.JellyfinServer{InternalURL: "http://jellyfin:8096/"}); got != "http://jellyfin:8096" {
-		t.Errorf("internal fallback = %q", got)
+	if got := ResolveDirectJellyfinBaseURL(&store.User{}, &store.JellyfinServer{URL: "http://jellyfin:8096/"}); got != "http://jellyfin:8096" {
+		t.Errorf("http server URL = %q", got)
 	}
 	if got := ResolveDirectJellyfinBaseURL(&store.User{DirectJellyfinURLOverride: "https://override.example.com/"}, srv); got != "https://jf.example.com" {
-		t.Errorf("expected per-user direct override ignored in favor of server PublicURL, got %q", got)
+		t.Errorf("expected per-user direct override ignored in favor of server URL, got %q", got)
 	}
 }

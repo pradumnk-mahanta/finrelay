@@ -74,7 +74,7 @@ func TestWatchStatePushLifecycleDirectAndDedupe(t *testing.T) {
 	}))
 	defer mockJF.Close()
 
-	srv, err := st.CreateServer(ctx, store.ServerInput{Name: "JellyFlix", InternalURL: mockJF.URL, IsDefault: true})
+	srv, err := st.CreateServer(ctx, store.ServerInput{Name: "JellyFlix", URL: mockJF.URL, IsDefault: true})
 	if err != nil {
 		t.Fatalf("CreateServer: %v", err)
 	}

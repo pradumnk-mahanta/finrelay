@@ -76,7 +76,7 @@ func TestProxyRangeHeadErrorsAndCancellation(t *testing.T) {
 		unauthCalled.Store(true)
 	}, logger)
 
-	srv := &store.JellyfinServer{ID: "s1", InternalURL: mockJF.URL}
+	srv := &store.JellyfinServer{ID: "s1", URL: mockJF.URL}
 	user := &store.User{ID: "u1", DisplayName: "Alice", JellyfinUserID: "jf-u1", JellyfinAccessToken: "tok1", JellyfinDeviceID: "dev1"}
 
 	// 1. Range 206 passthrough.

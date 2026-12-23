@@ -108,7 +108,7 @@ AIOStreams ──(manifest, catalog, meta, stream list, sub list)──► FinRe
 AIOStreams ──(video stream, subtitles, artwork)─────────────────────────────────────► Jellyfin
 ```
 - FinRelay queries Jellyfin using the user's credentials to resolve items, media sources, and subtitle tracks.
-- Returned `stream.url`, `subtitle.url`, and image URLs point directly to Jellyfin (using the server's configured **Direct/Public Jellyfin URL** or internal URL depending on network setup) authenticated with that user's per-user `AccessToken` + `DeviceId`.
+- Returned `stream.url`, `subtitle.url`, and image URLs point directly to Jellyfin (using the server's configured **Server URL**, HTTP or HTTPS) authenticated with that user's per-user `AccessToken` + `DeviceId`.
 - Zero media bandwidth passes through FinRelay.
 
 ### 3.3 Internal vs. External URL Handling (Critical for AIOStreams)
@@ -116,9 +116,8 @@ Because AIOStreams can either **proxy streams itself** (e.g., via StremThru / Me
 
 | Setting | Scope | Purpose | Example |
 | :--- | :--- | :--- | :--- |
-| `jellyfin_internal_url` | Jellyfin Server | Used by FinRelay to call the Jellyfin API & proxy media | `http://jellyfin:8096` |
-| `jellyfin_public_url` | Jellyfin Server (optional) | Used in **Direct Mode** as the base URL for stream/sub/image links handed to AIOStreams/clients. Falls back to `jellyfin_internal_url` if AIOStreams fetches over Docker network. | `https://jf.example.com` or `http://jellyfin:8096` |
-| `delivery_base_url` | Global / Per-User override (optional) | Used in **Proxied Mode** to build `/proxy/...` URLs. Defaults to deriving from the incoming `Host` / `X-Forwarded-Proto` + `X-Forwarded-Host` headers if unset! | `http://finrelay:7000` (if AIO proxies) or `https://finrelay.example.com` (if clients connect directly) |
+| `jellyfin_servers.url` | Jellyfin Server | Single server URL (HTTP or HTTPS) used by FinRelay for API/proxy calls and by **Direct Mode** links handed to clients | `http://jellyfin:8096` or `https://jf.example.com` |
+| `default_delivery_base_url` | Global Setting (optional) | Used in **Proxied Mode** to build `/proxy/...` URLs and Manifest URLs. Defaults to deriving proxy links from `X-Forwarded-Proto` / `Host` if unset (and `http://127.0.0.1:<deliveryPort>` in Dashboard). | `http://finrelay:7000` or `https://finrelay.example.com` |
 
 Deriving the default base URL from the incoming request (`X-Forwarded-Proto` / `Host`) when `delivery_base_url` is empty means Docker-internal AIOStreams calls (`http://finrelay:7000/{token}/stream/...`) automatically receive `http://finrelay:7000/{token}/proxy/...` URLs out of the box, while still allowing explicit overrides!
 
@@ -133,7 +132,7 @@ Deriving the default base URL from the incoming request (`X-Forwarded-Proto` / `
 2. **`admin_sessions`**
    - `token_hash` (SHA-256 of cookie token), `admin_id`, `expires_at`, `created_at`
 3. **`jellyfin_servers`**
-   - `id`, `name`, `internal_url`, `public_url` (nullable), `is_default`, `created_at`, `updated_at`
+   - `id`, `name`, `url`, `is_default`, `created_at`, `updated_at`
    - *(Supporting a `jellyfin_servers` table from day one costs almost nothing and naturally supports multiple Jellyfin servers later.)*
 4. **`users`** (FinRelay User ↔ Jellyfin Account ↔ Manifest Mapping)
    - `id` (UUID)
@@ -152,6 +151,7 @@ Deriving the default base URL from the incoming request (`X-Forwarded-Proto` / `
    - `show_catalog` (boolean — show Movies/Series rows on Stremio Discover/Home)
    - `enable_search` (boolean — allow catalog search)
    - `enable_subtitles` (boolean — expose Jellyfin subtitles resource)
+   - `enable_images` (boolean — default `true`; serving images to HTTPS clients requires the server behind an SSL certificate / HTTPS; disabling omits poster/logo/background/thumbnail URLs so item pages can fall back to AIOStreams' metadata provider)
    - `allowed_library_ids` (JSON array of Jellyfin library/parent IDs; empty = all libraries the Jellyfin user has access to)
    - `stream_name_prefix` (optional label shown on stream results, e.g. `FinRelay`)
    - `enabled` (boolean — pause/disable a user's manifest without deleting them)
@@ -164,7 +164,7 @@ Deriving the default base URL from the incoming request (`X-Forwarded-Proto` / `
   - 32-byte key (hex or base64). If not provided via environment variable, FinRelay generates one cryptographically on first boot and saves it to `${FINRELAY_DATA_DIR}/master.key` with `0600` permissions.
 - **Jellyfin Login Flow (Zero Password Storage):**
   1. Admin enters Jellyfin username + password in the Dashboard's "Add User" or "Re-authenticate" form.
-  2. FinRelay sends `POST {internal_url}/Users/AuthenticateByName` with `Authorization: MediaBrowser Client="FinRelay", Device="FinRelay", DeviceId="<jellyfin_device_id>", Version="<version>"`.
+  2. FinRelay sends `POST {url}/Users/AuthenticateByName` with `Authorization: MediaBrowser Client="FinRelay", Device="FinRelay", DeviceId="<jellyfin_device_id>", Version="<version>"`.
   3. Jellyfin returns `AccessToken` and `User.Id`.
   4. FinRelay discards the password immediately, encrypts `AccessToken` with AES-256-GCM, and saves it to SQLite.
   5. Note: Jellyfin `AccessToken`s remain valid indefinitely until explicitly revoked or the device is deleted in Jellyfin. If Jellyfin ever responds `401 Unauthorized`, FinRelay marks `auth_status = 'expired'` and shows a clear warning badge + "Re-authenticate" button in the dashboard.
@@ -240,10 +240,10 @@ All routes under `/{token}/...` pass through a lightweight middleware that:
 
 ### 5.2 Proxied Delivery Endpoints (Zero SSRF)
 
-All proxy endpoints validate that path params contain only safe characters (UUID/alphanumeric/integers) and build the upstream URL solely from the user's configured `jellyfin_internal_url`:
+All proxy endpoints validate that path params contain only safe characters (UUID/alphanumeric/integers) and build the upstream URL solely from the user's configured Jellyfin server `url`:
 
 1. **`GET|HEAD /{token}/proxy/stream/{itemId}/{mediaSourceId}`**
-   - Upstream: `{jellyfin_internal_url}/Videos/{itemId}/stream?static=true&mediaSourceId={mediaSourceId}` with `Authorization: MediaBrowser ...` header.
+   - Upstream: `{url}/Videos/{itemId}/stream?static=true&mediaSourceId={mediaSourceId}` with `Authorization: MediaBrowser ...` header.
    - Forwards `Range`, `If-Range`, `If-Modified-Since`, `If-None-Match`.
    - Copies status code (`200`/`206`/`416`), `Content-Type`, `Content-Length`, `Content-Range`, `Accept-Ranges`, `ETag`, `Last-Modified`.
    - Streams response body directly with `io.CopyBuffer` (e.g., 64 KB buffer) tied to `req.Context()`.
@@ -251,13 +251,13 @@ All proxy endpoints validate that path params contain only safe characters (UUID
 
 2. **`GET /{token}/proxy/subtitles/{itemId}/{mediaSourceId}/{streamIndex}.{ext}`**
    - Restricts `{ext}` to an allowlist (`srt`, `vtt`).
-   - Upstream: `{jellyfin_internal_url}/Videos/{itemId}/{mediaSourceId}/Subtitles/{streamIndex}/0/Stream.{ext}` with per-user auth header.
+   - Upstream: `{url}/Videos/{itemId}/{mediaSourceId}/Subtitles/{streamIndex}/0/Stream.{ext}` with per-user auth header.
    - Returns clean `Content-Type` (`text/vtt; charset=utf-8` or `application/x-subrip; charset=utf-8`) + CORS headers.
 
 3. **`GET /{token}/proxy/image/{itemId}/{imageType}`**
    - Restricts `{imageType}` to an allowlist (`Primary`, `Backdrop`, `Logo`, `Thumb`, `Banner`).
    - Optionally forwards safe image sizing query params (`maxWidth`, `maxHeight`, `quality`, `tag`).
-   - Upstream: `{jellyfin_internal_url}/Items/{itemId}/Images/{imageType}`.
+   - Upstream: `{url}/Items/{itemId}/Images/{imageType}`.
    - **Strips `Content-Disposition`** header so Stremio displays images inline.
    - Sets `Cache-Control: public, max-age=86400` (or preserves upstream cache headers).
 
@@ -339,9 +339,8 @@ The Dashboard runs on its own HTTP listener (`FINRELAY_ADMIN_PORT`, default `700
    - Live table of currently active proxied playback sessions (User, Title, Estimated Progress %, Elapsed Time, Delivery Mode).
 3. **Jellyfin Servers**
    - Add/edit/test Jellyfin server(s):
-     - Name (e.g., `Home Jellyfin`)
-     - Internal URL (e.g., `http://jellyfin:8096`)
-     - Optional Public/Direct URL (e.g., `https://jellyfin.example.com`)
+     - Server Name (e.g., `Home Jellyfin`)
+     - Server URL (HTTP or HTTPS, e.g., `http://jellyfin:8096` or `https://jf.example.com`)
      - "Test Connection" button (checks `/System/Info/Public` and shows server name + version).
 4. **Users & Manifests (Primary Workflow)**
    - **Add User Modal/Form:**

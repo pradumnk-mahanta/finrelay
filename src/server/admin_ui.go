@@ -254,10 +254,9 @@ func (a *adminApp) handleServersPage(w http.ResponseWriter, r *http.Request) {
 func (a *adminApp) handleServerFormCreate(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	_, err := a.st.CreateServer(r.Context(), store.ServerInput{
-		Name:        r.PostFormValue("name"),
-		InternalURL: r.PostFormValue("internal_url"),
-		PublicURL:   r.PostFormValue("public_url"),
-		IsDefault:   r.PostFormValue("is_default") == "on",
+		Name:      r.PostFormValue("name"),
+		URL:       r.PostFormValue("url"),
+		IsDefault: r.PostFormValue("is_default") == "on",
 	})
 	if err != nil {
 		http.Redirect(w, r, "/servers?err=server_invalid", http.StatusSeeOther)
@@ -269,10 +268,9 @@ func (a *adminApp) handleServerFormCreate(w http.ResponseWriter, r *http.Request
 func (a *adminApp) handleServerFormUpdate(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	_, err := a.st.UpdateServer(r.Context(), r.PathValue("id"), store.ServerInput{
-		Name:        r.PostFormValue("name"),
-		InternalURL: r.PostFormValue("internal_url"),
-		PublicURL:   r.PostFormValue("public_url"),
-		IsDefault:   r.PostFormValue("is_default") == "on",
+		Name:      r.PostFormValue("name"),
+		URL:       r.PostFormValue("url"),
+		IsDefault: r.PostFormValue("is_default") == "on",
 	})
 	if err != nil {
 		http.Redirect(w, r, "/servers?err=server_invalid", http.StatusSeeOther)
@@ -335,7 +333,7 @@ func (a *adminApp) handleUserFormCreate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	auth, err := a.jf.AuthenticateByName(ctx, srv.InternalURL, "finrelay-auth-"+deviceID, "FinRelay", jfUser, jfPass)
+	auth, err := a.jf.AuthenticateByName(ctx, srv.URL, "finrelay-auth-"+deviceID, "FinRelay", jfUser, jfPass)
 	jfPass = ""
 	if err != nil {
 		if errors.Is(err, jellyfin.ErrUnauthorized) {
@@ -360,6 +358,7 @@ func (a *adminApp) handleUserFormCreate(w http.ResponseWriter, r *http.Request) 
 		ShowCatalog:               r.PostFormValue("show_catalog") == "on",
 		EnableSearch:              r.PostFormValue("enable_search") == "on",
 		EnableSubtitles:           r.PostFormValue("enable_subtitles") == "on",
+		EnableImages:              r.PostFormValue("enable_images") == "on",
 		StreamNamePrefix:          r.PostFormValue("stream_name_prefix"),
 		Enabled:                   true,
 	})
@@ -408,6 +407,7 @@ func (a *adminApp) handleUserFormUpdate(w http.ResponseWriter, r *http.Request) 
 		ShowCatalog:               r.PostFormValue("show_catalog") == "on",
 		EnableSearch:              r.PostFormValue("enable_search") == "on",
 		EnableSubtitles:           r.PostFormValue("enable_subtitles") == "on",
+		EnableImages:              r.PostFormValue("enable_images") == "on",
 		AllowedLibraryIDs:         []string{},
 		StreamNamePrefix:          r.PostFormValue("stream_name_prefix"),
 		Enabled:                   r.PostFormValue("enabled") == "on",
@@ -449,7 +449,7 @@ func (a *adminApp) handleUserFormReauth(w http.ResponseWriter, r *http.Request) 
 		username = u.JellyfinUsername
 	}
 	password := r.PostFormValue("jellyfin_password")
-	auth, err := a.jf.AuthenticateByName(ctx, srv.InternalURL, u.JellyfinDeviceID, "FinRelay", username, password)
+	auth, err := a.jf.AuthenticateByName(ctx, srv.URL, u.JellyfinDeviceID, "FinRelay", username, password)
 	password = ""
 	if err != nil {
 		if errors.Is(err, jellyfin.ErrUnauthorized) {
