@@ -21,6 +21,7 @@ const (
 	CatalogMoviesID      = "finrelay-movies"
 	CatalogSeriesID      = "finrelay-series"
 	CatalogLibraryPrefix = "finrelay-lib-"
+	DefaultLogoURL       = "https://raw.githubusercontent.com/pradumnk-mahanta/finrelay/main/src/web/static/logo.png"
 	catalogPageSize      = 100
 	maxWatchStateBodyLen = 256 << 10
 )
@@ -119,6 +120,7 @@ func (s *Service) BuildManifest(user *store.User, srv *store.JellyfinServer, vie
 		Version:     s.version,
 		Name:        addonName,
 		Description: "Jellyfin library bridge powered by FinRelay.",
+		Logo:        DefaultLogoURL,
 		Resources:   resources,
 		Types:       []string{"movie", "series"},
 		IDPrefixes:  []string{"jf:", "tt", "tmdb:", "tvdb:"},
@@ -149,7 +151,7 @@ func (s *Service) ServeManifest(w http.ResponseWriter, r *http.Request, user *st
 		}
 	}
 	manifest := s.BuildManifest(user, srv, views)
-	if deliveryBase, _ := s.baseURLs(r, user, srv); deliveryBase != "" {
+	if deliveryBase, _ := s.baseURLs(r, user, srv); strings.HasPrefix(strings.ToLower(deliveryBase), "https://") {
 		manifest.Logo = deliveryBase + "/logo.png"
 	}
 	writeJSON(w, http.StatusOK, manifest)
