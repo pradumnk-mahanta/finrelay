@@ -1,0 +1,50 @@
+services:
+  finrelay:
+    # Use a published image instead of building locally:
+    # image: ghcr.io/pradumnk-mahanta/finrelay:latest
+    build:
+      context: .
+      # args:
+      #   VERSION: "0.1.0"
+    container_name: finrelay
+    restart: unless-stopped
+    # Matches the 15s graceful shutdown window in cmd/finrelay/main.go so active
+    # playback Stopped reports finish before Docker sends SIGKILL.
+    stop_grace_period: 20s
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      # Delivery port (Stremio addon + proxy endpoints).
+      # If AIOStreams runs on the same Docker network, you may remove this host mapping.
+      - "7000:7000"
+      # Admin dashboard port — bound to localhost by default for safety.
+      - "127.0.0.1:7001:7001"
+    # Optional: load variables from a .env file copied from .env.example.
+    # env_file:
+    #   - .env
+    environment:
+      FINRELAY_DELIVERY_PORT: "7000"
+      FINRELAY_ADMIN_PORT: "7001"
+      FINRELAY_DATA_DIR: "/data"
+      FINRELAY_LOG_LEVEL: "info"
+      # Optional: 32-byte hex/base64 master key (otherwise auto-generated in /data/master.key).
+      # FINRELAY_SECRET_KEY: ""
+      # Optional: headless first-run admin bootstrap (password >= 8 chars).
+      # FINRELAY_ADMIN_USER: ""
+      # FINRELAY_ADMIN_PASSWORD: ""
+    volumes:
+      - finrelay_data:/data
+      # Or use a bind mount owned by UID/GID 10001 (the container's finrelay user):
+      # - ./data:/data
+    # Example: share a Docker bridge network with AIOStreams and Jellyfin.
+    # Inside AIOStreams, use http://finrelay:7000/{token}/manifest.json.
+    # In Finrelay's dashboard, set Jellyfin's Internal URL to http://jellyfin:8096.
+    # networks:
+    #   - aiostreams
+
+volumes:
+  finrelay_data:
+
+# networks:
+#   aiostreams:
+#     external: true

@@ -1,0 +1,26 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Runtime data (SQLite databases, master keys)
+data/
+*.db
+*.db-shm
+*.db-wal
+*.key
+master.key
+
+# Build outputs
+bin/
+dist/
+/finrelay
+/finrelay.exe
+*.test
+coverage.out
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

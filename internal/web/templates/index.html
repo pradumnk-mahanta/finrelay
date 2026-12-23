@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Finrelay — Admin Dashboard</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="header">
+      <div>
+        <h1>Finrelay</h1>
+        <p class="subtitle">Multi-user Jellyfin-to-Stremio bridge</p>
+      </div>
+      <span class="badge {{if eq .DBStatus "ok"}}ok{{else}}err{{end}}">DB: {{.DBStatus}}</span>
+    </header>
+
+    <section class="grid">
+      <div class="card">
+        <span class="label">Version</span>
+        <strong>{{.Version}}</strong>
+      </div>
+      <div class="card">
+        <span class="label">Delivery Port</span>
+        <strong>:{{.DeliveryPort}}</strong>
+      </div>
+      <div class="card">
+        <span class="label">Admin Port</span>
+        <strong>:{{.AdminPort}}</strong>
+      </div>
+      <div class="card">
+        <span class="label">Jellyfin Servers</span>
+        <strong>{{.ServerCount}}</strong>
+      </div>
+      <div class="card">
+        <span class="label">Users</span>
+        <strong>{{.UserCount}}</strong>
+      </div>
+      <div class="card">
+        <span class="label">Admin Account</span>
+        <strong>{{if .AdminInitialized}}Configured{{else}}Not initialized{{end}}</strong>
+      </div>
+    </section>
+
+    <section class="notice">
+      <h2>Base Project Ready</h2>
+      <p>
+        Core configuration, encryption, SQLite migrations, and strict dual-port isolation are running.
+        Full management UI (Jellyfin server setup, per-user authentication, manifest rotation, lookup
+        tester, and live playback sessions) will be added in Phases 1–4.
+      </p>
+    </section>
+  </main>
+</body>
+</html>
