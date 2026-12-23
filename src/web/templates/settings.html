@@ -17,9 +17,9 @@
       </select>
     </label>
     <label class="field">
-      <span>Default Public Delivery Base URL (optional)</span>
+      <span>Public Delivery URL</span>
       <input type="url" name="default_delivery_base_url" value="{{.Settings.DefaultDeliveryBaseURL}}" placeholder="https://finrelay.example.com">
-      <span class="hint">Used for Proxied URLs when no per-user override is set. Leave blank to derive from request headers.</span>
+      <span class="hint">Used for Manifest URLs and Proxied stream links. Leave blank to default Manifest URLs to http://127.0.0.1:{{.DeliveryPort}} (and derive proxy links from request headers).</span>
     </label>
     <label class="field">
       <span>Playback Heartbeat Interval (seconds)</span>
@@ -30,9 +30,8 @@
       <input type="number" name="playback_stop_grace_seconds" min="0" max="600" value="{{.Settings.PlaybackStopGraceSecond}}" required>
     </label>
     <label class="field">
-      <span>Log Level Override</span>
+      <span>Log Level</span>
       <select name="log_level">
-        <option value="" {{if eq .Settings.LogLevel ""}}selected{{end}}>Use FINRELAY_LOG_LEVEL env</option>
         <option value="debug" {{if eq .Settings.LogLevel "debug"}}selected{{end}}>debug</option>
         <option value="info" {{if eq .Settings.LogLevel "info"}}selected{{end}}>info</option>
         <option value="warn" {{if eq .Settings.LogLevel "warn"}}selected{{end}}>warn</option>

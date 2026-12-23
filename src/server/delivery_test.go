@@ -49,6 +49,22 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/Views"):
+			if strings.Contains(r.URL.Path, "/u-alice/") {
+				_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{
+					Items: []jellyfin.Item{
+						{ID: "lib-movies", Name: "Movies", CollectionType: "movies"},
+						{ID: "lib-shows", Name: "TV Shows", CollectionType: "tvshows"},
+						{ID: "lib-music", Name: "Music", CollectionType: "music"},
+					},
+				})
+			} else {
+				_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{
+					Items: []jellyfin.Item{
+						{ID: "lib-kids", Name: "Kids", CollectionType: "movies"},
+					},
+				})
+			}
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/Items"):
 			search := r.URL.Query().Get("SearchTerm")
 			includeType := r.URL.Query().Get("IncludeItemTypes")
@@ -113,9 +129,9 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 				MediaSources: []jellyfin.MediaSource{
 					{
 						ID: "ms-4k", Path: "/media/movies/The.Matrix.1999.2160p.DV.mkv",
-						Container: "mkv", Size: 40_000_000_000, Bitrate: 48_000_000,
+						Container: "mkv", Size: 40_000_000_000, Bitrate: 48_000_000, RunTimeTicks: 8160 * 10_000_000,
 						MediaStreams: []jellyfin.MediaStream{
-							{Index: 0, Type: "Video", Codec: "hevc", Width: 3840, Height: 1600, VideoRangeType: "DOVI"},
+							{Index: 0, Type: "Video", Codec: "hevc", Width: 3840, Height: 1600, BitDepth: 10, VideoRangeType: "DOVI"},
 							{Index: 1, Type: "Audio", Codec: "truehd", Profile: "Dolby TrueHD + Dolby Atmos", Channels: 8, Language: "eng"},
 							{Index: 2, Type: "Subtitle", Codec: "subrip", Language: "en", IsForced: true},
 							{Index: 3, Type: "Subtitle", Codec: "webvtt", DisplayLanguage: "Spanish", IsHearingImpair: true},
@@ -183,7 +199,10 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &aliceManifest); err != nil {
 		t.Fatalf("decode alice manifest: %v", err)
 	}
-	if aliceManifest.Name != "Home" || aliceManifest.Catalogs[0].Extra[0].IsRequired {
+	if aliceManifest.Name != "Home" || len(aliceManifest.Catalogs) != 2 ||
+		aliceManifest.Catalogs[0].ID != "finrelay-lib-lib-movies" || aliceManifest.Catalogs[0].Name != "Movies" ||
+		aliceManifest.Catalogs[1].ID != "finrelay-lib-lib-shows" || aliceManifest.Catalogs[1].Name != "TV Shows" ||
+		aliceManifest.Catalogs[0].Extra[0].IsRequired {
 		t.Fatalf("unexpected alice manifest: %+v", aliceManifest)
 	}
 
@@ -191,8 +210,10 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+bob.ManifestToken+"/manifest.json", nil))
 	var bobManifest stremio.Manifest
 	_ = json.Unmarshal(rec.Body.Bytes(), &bobManifest)
-	if bobManifest.Name != "Home" || bobManifest.ID == aliceManifest.ID || !bobManifest.Catalogs[0].Extra[0].IsRequired {
-		t.Fatalf("bob manifest should use server name and be distinct with search isRequired=true: %+v", bobManifest)
+	if bobManifest.Name != "Home" || bobManifest.ID == aliceManifest.ID ||
+		len(bobManifest.Catalogs) != 1 || bobManifest.Catalogs[0].ID != "finrelay-lib-lib-kids" ||
+		!bobManifest.Catalogs[0].Extra[0].IsRequired {
+		t.Fatalf("bob manifest should expose only Kids library with search isRequired=true: %+v", bobManifest)
 	}
 	if aliceManifest.WatchState == nil || aliceManifest.WatchState.Version != 2 || aliceManifest.WatchState.Push == nil {
 		t.Fatalf("expected watchState v2 push declared on manifest: %+v", aliceManifest)
@@ -203,8 +224,8 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 		}
 	}
 
-	// 2. Catalog isolation + encoded '&' search + proxied vs direct image URLs.
-	req := httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/catalog/movie/finrelay-movies.json", nil)
+	// 2. Catalog isolation (per-library catalog ID) + encoded '&' search + proxied vs direct image URLs.
+	req := httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/catalog/movie/finrelay-lib-lib-movies.json", nil)
 	req.Host = "finrelay.internal:7000"
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
@@ -280,9 +301,14 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 	}
 	if aliceStreams.Streams[0].BehaviorHints.Filename != "The.Matrix.1999.2160p.DV.mkv" ||
 		aliceStreams.Streams[0].BehaviorHints.VideoSize != 40_000_000_000 ||
+		aliceStreams.Streams[0].BehaviorHints.Duration != 8160 ||
+		!strings.Contains(aliceStreams.Streams[0].BehaviorHints.FolderName, "HEVC.10bit.TrueHD.Atmos.7.1") ||
+		!strings.Contains(aliceStreams.Streams[0].Description, "🇬🇧 English") ||
+		strings.Contains(aliceStreams.Streams[0].Description, "🇪🇸 Spanish") || // subtitle-only language must NOT carry a flag
+		!strings.Contains(aliceStreams.Streams[0].Description, "Subs: English, Spanish") ||
 		!aliceStreams.Streams[0].BehaviorHints.NotWebReady ||
 		aliceStreams.Streams[1].BehaviorHints.NotWebReady {
-		t.Fatalf("unexpected stream hints: %+v", aliceStreams.Streams)
+		t.Fatalf("unexpected stream hints/desc: %+v", aliceStreams.Streams)
 	}
 
 	// Direct mode stream for Bob via TVDb episode ID (%3A encoded).

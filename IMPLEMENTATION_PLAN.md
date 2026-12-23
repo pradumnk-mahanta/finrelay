@@ -190,7 +190,7 @@ All routes under `/{token}/...` pass through a lightweight middleware that:
      - `types`: `["movie", "series"]`
      - `idPrefixes`: `["jf:", "tt", "tmdb:", "tvdb:"]`
      - `resources`: `["catalog", "meta", "stream"]` + `"subtitles"` if `enable_subtitles` is true
-     - `catalogs`: Jellyfin Movies & Jellyfin Series (with `extra: [{ name: "search" }, { name: "skip" }]`; if `show_catalog` is false and `enable_search` is true, mark `search` with `isRequired: true` so Stremio hides Discover rows while keeping Search working!)
+     - `catalogs`: one catalog per accessible Jellyfin `movies` / `tvshows` library view (`id: "finrelay-lib-<viewId>"`, `name: "<viewName>"`, with legacy `finrelay-movies`/`finrelay-series` fallback if views fail to load). If `show_catalog` is false and `enable_search` is true, `search` is marked `isRequired: true` so Stremio hides Discover rows while keeping Search working.
 
 2. **`GET /{token}/catalog/{type}/{id}.json` & `GET /{token}/catalog/{type}/{id}/{extra}.json`**
    - Parses Stremio's `extra` path segment (`search=...&skip=...`).

@@ -12,9 +12,13 @@ type MediaInfo struct {
 	Container         string
 	Size              int64
 	Bitrate           int64
+	DurationSeconds   int64
 	Resolution        string
 	VideoCodec        string
+	BitDepth          int
 	HDR               string
+	AudioCodecTag     string
+	AudioChannels     string
 	AudioSummary      string
 	AudioLanguages    []string
 	SubtitleLanguages []string
@@ -28,6 +32,9 @@ func ParseMediaSource(src MediaSource, fallbackName string) MediaInfo {
 		Container: strings.ToUpper(strings.TrimSpace(src.Container)),
 		Size:      src.Size,
 		Bitrate:   src.Bitrate,
+	}
+	if src.RunTimeTicks > 0 {
+		info.DurationSeconds = src.RunTimeTicks / 10_000_000
 	}
 
 	switch strings.ToLower(strings.TrimSpace(src.Container)) {
@@ -49,6 +56,7 @@ func ParseMediaSource(src MediaSource, fallbackName string) MediaInfo {
 				hasVideo = true
 				info.Resolution = detectResolution(s.Width, s.Height)
 				info.VideoCodec = normalizeVideoCodec(s.Codec)
+				info.BitDepth = s.BitDepth
 				info.HDR = detectHDR(s)
 				if info.Bitrate == 0 && s.BitRate > 0 {
 					info.Bitrate = s.BitRate
@@ -57,6 +65,8 @@ func ParseMediaSource(src MediaSource, fallbackName string) MediaInfo {
 		case "audio":
 			if !hasAudio {
 				hasAudio = true
+				info.AudioCodecTag = normalizeAudioCodec(s.Codec, s.Profile, s.DisplayTitle)
+				info.AudioChannels = normalizeChannelLayout(s.Channels, s.ChannelLayout)
 				info.AudioSummary = formatAudioSummary(s)
 			}
 			if lang := NormalizeLangISO6392(s.Language, s.DisplayLanguage); lang != "und" {
@@ -284,4 +294,20 @@ func FormatBitrate(bps int64) string {
 		return fmt.Sprintf("%.1f Mbps", float64(bps)/1_000_000.0)
 	}
 	return fmt.Sprintf("%d kbps", bps/1000)
+}
+
+// FormatDuration renders a runtime in seconds as "2h 16m" or "42m".
+func FormatDuration(seconds int64) string {
+	if seconds <= 0 {
+		return ""
+	}
+	hours := seconds / 3600
+	mins := (seconds % 3600) / 60
+	if hours > 0 {
+		return fmt.Sprintf("%dh %dm", hours, mins)
+	}
+	if mins > 0 {
+		return fmt.Sprintf("%dm", mins)
+	}
+	return fmt.Sprintf("%ds", seconds)
 }

@@ -189,8 +189,8 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 	}
 	var userDTO adminUserDTO
 	_ = json.Unmarshal(userRec.Body.Bytes(), &userDTO)
-	if !strings.Contains(userDTO.InternalManifestURL, "http://finrelay:7000/") {
-		t.Fatalf("unexpected internal manifest URL: %s", userDTO.InternalManifestURL)
+	if !strings.HasPrefix(userDTO.ManifestURL, "http://127.0.0.1:7000/") {
+		t.Fatalf("unexpected default manifest URL: %s", userDTO.ManifestURL)
 	}
 
 	// 6. Library override route removed; built-in lookup tester rewrites host port to delivery :7000.
@@ -238,7 +238,7 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 		t.Fatalf("settings = (%d, %s), logLevel=%v", setRec.Code, setRec.Body.String(), logLevel.Level())
 	}
 
-	// 9. Authenticated HTML pages render cleanly without template errors or library checkboxes.
+	// 9. Authenticated HTML pages render cleanly without removed fields.
 	for _, page := range []string{"/", "/servers", "/users", "/users/" + userDTO.ID + "/edit", "/settings"} {
 		req := httptest.NewRequest(http.MethodGet, page, nil)
 		req.AddCookie(sessionCookie)
@@ -247,9 +247,26 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 		if rr.Code != http.StatusOK {
 			t.Errorf("GET %s = %d, want 200", page, rr.Code)
 		}
-		if strings.Contains(rr.Body.String(), "allowed_library_ids") {
-			t.Errorf("GET %s should not render library checkboxes", page)
+		body := rr.Body.String()
+		for _, forbidden := range []string{"allowed_library_ids", "delivery_base_url_override", "direct_jellyfin_url_override", "Use FINRELAY_LOG_LEVEL env"} {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("GET %s should not contain %q", page, forbidden)
+			}
 		}
+		if page == "/users" && strings.Contains(body, "Public Manifest URL") {
+			t.Errorf("GET /users should display a single Manifest URL box")
+		}
+		if page == "/settings" && (!strings.Contains(body, "Public Delivery URL") || !strings.Contains(body, "Log Level")) {
+			t.Errorf("GET /settings missing expected labels")
+		}
+	}
+
+	// Verify Manifest URL reflects Public Delivery URL once configured in settings.
+	updatedUserRec := apiDo(http.MethodGet, "/api/users/"+userDTO.ID, "", false)
+	var updatedDTO adminUserDTO
+	_ = json.Unmarshal(updatedUserRec.Body.Bytes(), &updatedDTO)
+	if !strings.HasPrefix(updatedDTO.ManifestURL, "https://fr.example.com/") {
+		t.Fatalf("expected ManifestURL using Public Delivery URL, got %q", updatedDTO.ManifestURL)
 	}
 
 	// 10. Rate limiter returns 429 after repeated failed login attempts.

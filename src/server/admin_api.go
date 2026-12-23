@@ -272,14 +272,12 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 		DisplayName               string             `json:"display_name"`
 		JellyfinUsername          string             `json:"jellyfin_username"`
 		JellyfinPassword          string             `json:"jellyfin_password"`
-		DeliveryMode              store.DeliveryMode `json:"delivery_mode"`
-		DeliveryBaseURLOverride   string             `json:"delivery_base_url_override"`
-		DirectJellyfinURLOverride string             `json:"direct_jellyfin_url_override"`
-		ShowCatalog               *bool              `json:"show_catalog"`
-		EnableSearch              *bool              `json:"enable_search"`
-		EnableSubtitles           *bool              `json:"enable_subtitles"`
-		StreamNamePrefix          string             `json:"stream_name_prefix"`
-		Enabled                   *bool              `json:"enabled"`
+		DeliveryMode     store.DeliveryMode `json:"delivery_mode"`
+		ShowCatalog      *bool              `json:"show_catalog"`
+		EnableSearch     *bool              `json:"enable_search"`
+		EnableSubtitles  *bool              `json:"enable_subtitles"`
+		StreamNamePrefix string             `json:"stream_name_prefix"`
+		Enabled          *bool              `json:"enabled"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
@@ -350,8 +348,8 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 		JellyfinUserID:            auth.UserID,
 		JellyfinAccessToken:       auth.AccessToken,
 		DeliveryMode:              mode,
-		DeliveryBaseURLOverride:   req.DeliveryBaseURLOverride,
-		DirectJellyfinURLOverride: req.DirectJellyfinURLOverride,
+		DeliveryBaseURLOverride:   "",
+		DirectJellyfinURLOverride: "",
 		ShowCatalog:               showCatalog,
 		EnableSearch:              enableSearch,
 		EnableSubtitles:           enableSubs,
@@ -372,15 +370,13 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 func (a *adminApp) handleAPIUserUpdate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
-		DisplayName               string             `json:"display_name"`
-		DeliveryMode              store.DeliveryMode `json:"delivery_mode"`
-		DeliveryBaseURLOverride   string             `json:"delivery_base_url_override"`
-		DirectJellyfinURLOverride string             `json:"direct_jellyfin_url_override"`
-		ShowCatalog               bool               `json:"show_catalog"`
-		EnableSearch              bool               `json:"enable_search"`
-		EnableSubtitles           bool               `json:"enable_subtitles"`
-		StreamNamePrefix          string             `json:"stream_name_prefix"`
-		Enabled                   bool               `json:"enabled"`
+		DisplayName      string             `json:"display_name"`
+		DeliveryMode     store.DeliveryMode `json:"delivery_mode"`
+		ShowCatalog      bool               `json:"show_catalog"`
+		EnableSearch     bool               `json:"enable_search"`
+		EnableSubtitles  bool               `json:"enable_subtitles"`
+		StreamNamePrefix string             `json:"stream_name_prefix"`
+		Enabled          bool               `json:"enabled"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
@@ -390,8 +386,8 @@ func (a *adminApp) handleAPIUserUpdate(w http.ResponseWriter, r *http.Request) {
 	u, err := a.st.UpdateUser(ctx, id, store.UpdateUserInput{
 		DisplayName:               req.DisplayName,
 		DeliveryMode:              req.DeliveryMode,
-		DeliveryBaseURLOverride:   req.DeliveryBaseURLOverride,
-		DirectJellyfinURLOverride: req.DirectJellyfinURLOverride,
+		DeliveryBaseURLOverride:   "",
+		DirectJellyfinURLOverride: "",
 		ShowCatalog:               req.ShowCatalog,
 		EnableSearch:              req.EnableSearch,
 		EnableSubtitles:           req.EnableSubtitles,

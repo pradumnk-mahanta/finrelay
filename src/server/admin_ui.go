@@ -403,8 +403,8 @@ func (a *adminApp) handleUserFormUpdate(w http.ResponseWriter, r *http.Request) 
 	_, err := a.st.UpdateUser(r.Context(), id, store.UpdateUserInput{
 		DisplayName:               r.PostFormValue("display_name"),
 		DeliveryMode:              mode,
-		DeliveryBaseURLOverride:   r.PostFormValue("delivery_base_url_override"),
-		DirectJellyfinURLOverride: r.PostFormValue("direct_jellyfin_url_override"),
+		DeliveryBaseURLOverride:   "",
+		DirectJellyfinURLOverride: "",
 		ShowCatalog:               r.PostFormValue("show_catalog") == "on",
 		EnableSearch:              r.PostFormValue("enable_search") == "on",
 		EnableSubtitles:           r.PostFormValue("enable_subtitles") == "on",

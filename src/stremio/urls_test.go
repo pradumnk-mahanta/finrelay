@@ -39,13 +39,13 @@ func TestResolveDeliveryBaseURLPrecedenceAndSanitization(t *testing.T) {
 		t.Errorf("malformed headers not ignored: %q", got)
 	}
 
-	// Global default overrides request headers; user override wins over global default.
+	// Global default overrides request headers; per-user overrides are ignored.
 	if got := ResolveDeliveryBaseURL(req2, &store.User{}, "https://global.example.com/"); got != "https://global.example.com" {
 		t.Errorf("global default = %q", got)
 	}
 	u := &store.User{DeliveryBaseURLOverride: "https://user.example.com/"}
-	if got := ResolveDeliveryBaseURL(req2, u, "https://global.example.com/"); got != "https://user.example.com" {
-		t.Errorf("user override = %q", got)
+	if got := ResolveDeliveryBaseURL(req2, u, "https://global.example.com/"); got != "https://global.example.com" {
+		t.Errorf("expected per-user override ignored in favor of global default, got %q", got)
 	}
 }
 
@@ -57,7 +57,7 @@ func TestResolveDirectJellyfinBaseURLPrecedence(t *testing.T) {
 	if got := ResolveDirectJellyfinBaseURL(&store.User{}, &store.JellyfinServer{InternalURL: "http://jellyfin:8096/"}); got != "http://jellyfin:8096" {
 		t.Errorf("internal fallback = %q", got)
 	}
-	if got := ResolveDirectJellyfinBaseURL(&store.User{DirectJellyfinURLOverride: "https://override.example.com/"}, srv); got != "https://override.example.com" {
-		t.Errorf("user override = %q", got)
+	if got := ResolveDirectJellyfinBaseURL(&store.User{DirectJellyfinURLOverride: "https://override.example.com/"}, srv); got != "https://jf.example.com" {
+		t.Errorf("expected per-user direct override ignored in favor of server PublicURL, got %q", got)
 	}
 }

@@ -8,70 +8,59 @@
 </div>
 
 <section class="card">
-  <h2>Manifest URLs</h2>
+  <h2>Manifest URL</h2>
   <div class="url-box">
-    <span class="label">Internal / AIOStreams Manifest URL</span>
+    <span class="label">Manifest URL</span>
     <div class="url-row">
-      <input type="text" readonly value="{{.EditUser.InternalManifestURL}}" id="edit-internal">
-      <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#edit-internal">Copy</button>
+      <input type="text" readonly value="{{.EditUser.ManifestURL}}" id="edit-manifest">
+      <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#edit-manifest">Copy</button>
     </div>
   </div>
-  {{if .EditUser.PublicManifestURL}}
-  <div class="url-box">
-    <span class="label">Public Manifest URL</span>
-    <div class="url-row">
-      <input type="text" readonly value="{{.EditUser.PublicManifestURL}}" id="edit-public">
-      <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#edit-public">Copy</button>
-    </div>
-  </div>
-  {{end}}
-  <form method="post" action="/users/{{.EditUser.ID}}/rotate-token" class="inline-form mt" data-confirm="Rotate manifest token? The previous URL will immediately return 404.">
+  <form method="post" action="/users/{{.EditUser.ID}}/rotate-token" class="form-actions form-actions-end mt" data-confirm="Rotate manifest token? The previous URL will immediately return 404.">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-    <button type="submit" class="btn btn-ghost btn-sm">Rotate Manifest Token</button>
+    <button type="submit" class="btn btn-primary btn-uniform">Rotate Manifest Token</button>
   </form>
 </section>
 
 <section class="card">
-  <h2>Delivery &amp; Library Settings</h2>
-  <form method="post" action="/users/{{.EditUser.ID}}/update" class="form-grid">
+  <form method="post" action="/users/{{.EditUser.ID}}/update">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-    <label class="field">
-      <span>Display Name</span>
-      <input type="text" name="display_name" value="{{.EditUser.DisplayName}}" required>
-    </label>
-    <label class="field">
-      <span>Delivery Mode</span>
-      <select name="delivery_mode">
-        <option value="proxied" {{if eq .EditUser.DeliveryMode "proxied"}}selected{{end}}>Proxied — Full playback logging &amp; private credentials</option>
-        <option value="direct" {{if eq .EditUser.DeliveryMode "direct"}}selected{{end}}>Direct — Zero proxy bandwidth (direct Jellyfin URLs)</option>
-      </select>
-      <span class="hint">In Direct Mode, media bytes bypass FinRelay so progress heartbeats cannot be tracked.</span>
-    </label>
-    <label class="field">
-      <span>Stream Name Prefix (optional)</span>
-      <input type="text" name="stream_name_prefix" value="{{.EditUser.StreamNamePrefix}}" placeholder="FinRelay">
-    </label>
-    <label class="field">
-      <span>Delivery Base URL Override (optional)</span>
-      <input type="url" name="delivery_base_url_override" value="{{.EditUser.DeliveryBaseURLOverride}}" placeholder="https://finrelay.example.com">
-    </label>
-    <label class="field">
-      <span>Direct Jellyfin URL Override (optional)</span>
-      <input type="url" name="direct_jellyfin_url_override" value="{{.EditUser.DirectJellyfinURLOverride}}" placeholder="https://jf.example.com">
-    </label>
-    <div class="checkbox-row">
-      <label class="checkbox-field"><input type="checkbox" name="show_catalog" {{if .EditUser.ShowCatalog}}checked{{end}}><span>Show Discover/Home Catalogs</span></label>
-      <label class="checkbox-field"><input type="checkbox" name="enable_search" {{if .EditUser.EnableSearch}}checked{{end}}><span>Enable Search</span></label>
-      <label class="checkbox-field"><input type="checkbox" name="enable_subtitles" {{if .EditUser.EnableSubtitles}}checked{{end}}><span>Enable Subtitles</span></label>
-      <label class="checkbox-field"><input type="checkbox" name="enabled" {{if .EditUser.Enabled}}checked{{end}}><span>Enabled</span></label>
+    <div class="card-head">
+      <h2>Delivery &amp; Catalog Settings</h2>
+      <label class="toggle" title="Enable or disable this user's manifest">
+        <input type="checkbox" name="enabled" {{if .EditUser.Enabled}}checked{{end}}>
+        <span class="toggle-slider"></span>
+        <span class="toggle-label">Enabled</span>
+      </label>
     </div>
-
-    <div class="full-span">
-      <p class="muted small">Library access is derived automatically from this user's permissions on Jellyfin.</p>
-    </div>
-
-    <div class="form-actions">
-      <button type="submit" class="btn btn-primary">Save Settings</button>
+    <div class="form-grid">
+      <label class="field">
+        <span>Display Name</span>
+        <input type="text" name="display_name" value="{{.EditUser.DisplayName}}" required>
+      </label>
+      <label class="field">
+        <span>Delivery Mode</span>
+        <select name="delivery_mode">
+          <option value="proxied" {{if eq .EditUser.DeliveryMode "proxied"}}selected{{end}}>Proxied — Full playback logging &amp; private credentials</option>
+          <option value="direct" {{if eq .EditUser.DeliveryMode "direct"}}selected{{end}}>Direct — Zero proxy bandwidth (direct Jellyfin URLs)</option>
+        </select>
+        <span class="hint">In Direct Mode, media bytes bypass FinRelay; use AIOStreams Watch State for tracking.</span>
+      </label>
+      <label class="field">
+        <span>Stream Name Prefix (optional)</span>
+        <input type="text" name="stream_name_prefix" value="{{.EditUser.StreamNamePrefix}}" placeholder="FinRelay">
+      </label>
+      <div class="checkbox-row">
+        <label class="checkbox-field"><input type="checkbox" name="show_catalog" {{if .EditUser.ShowCatalog}}checked{{end}}><span>Show Discover/Home Catalogs (one catalog per accessible Jellyfin library)</span></label>
+        <label class="checkbox-field"><input type="checkbox" name="enable_search" {{if .EditUser.EnableSearch}}checked{{end}}><span>Enable Search</span></label>
+        <label class="checkbox-field"><input type="checkbox" name="enable_subtitles" {{if .EditUser.EnableSubtitles}}checked{{end}}><span>Enable Subtitles</span></label>
+      </div>
+      <div class="full-span">
+        <p class="muted small">Server URLs and library access are derived automatically from the configured Jellyfin server and this user's Jellyfin permissions.</p>
+      </div>
+      <div class="form-actions form-actions-end">
+        <button type="submit" class="btn btn-primary btn-uniform">Save Settings</button>
+      </div>
     </div>
   </form>
 </section>
@@ -85,7 +74,9 @@
       <option value="movie">movie</option>
       <option value="series">series</option>
     </select>
-    <button type="button" class="btn btn-primary" data-lookup-user="{{.EditUser.ID}}">Test Lookup</button>
+  </div>
+  <div class="form-actions form-actions-end mt">
+    <button type="button" class="btn btn-primary btn-uniform" data-lookup-user="{{.EditUser.ID}}">Test Lookup</button>
   </div>
   <pre class="code-out" id="lookup-output" hidden></pre>
 </section>
@@ -106,8 +97,8 @@
       <span>Jellyfin Password</span>
       <input type="password" name="jellyfin_password" required autocomplete="new-password">
     </label>
-    <div class="form-actions">
-      <button type="submit" class="btn btn-ghost">Re-authenticate</button>
+    <div class="form-actions form-actions-end">
+      <button type="submit" class="btn btn-primary btn-uniform">Re-authenticate</button>
     </div>
   </form>
 </section>

@@ -68,4 +68,4 @@ INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES
     ('default_delivery_base_url', '', strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     ('playback_heartbeat_seconds', '10', strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     ('playback_stop_grace_seconds', '30', strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    ('log_level', '', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+    ('log_level', 'info', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));

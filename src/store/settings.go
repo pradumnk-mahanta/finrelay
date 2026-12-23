@@ -80,6 +80,7 @@ func (s *Store) GetAppSettings(ctx context.Context) (AppSettings, error) {
 		DefaultDeliveryMode:     DeliveryModeProxied,
 		PlaybackHeartbeatSecond: 10,
 		PlaybackStopGraceSecond: 30,
+		LogLevel:                "info",
 	}
 	if v := DeliveryMode(raw[SettingDefaultDeliveryMode]); v.Valid() {
 		settings.DefaultDeliveryMode = v
@@ -91,7 +92,9 @@ func (s *Store) GetAppSettings(ctx context.Context) (AppSettings, error) {
 	if n, err := strconv.Atoi(raw[SettingPlaybackStopGraceSecond]); err == nil && n >= 0 {
 		settings.PlaybackStopGraceSecond = n
 	}
-	settings.LogLevel = raw[SettingLogLevel]
+	if lv := strings.ToLower(strings.TrimSpace(raw[SettingLogLevel])); lv != "" {
+		settings.LogLevel = lv
+	}
 	return settings, nil
 }
 
@@ -110,8 +113,12 @@ func (s *Store) UpdateAppSettings(ctx context.Context, in AppSettings) error {
 	if in.PlaybackStopGraceSecond < 0 || in.PlaybackStopGraceSecond > 600 {
 		return fmt.Errorf("playback_stop_grace_seconds must be between 0 and 600, got %d", in.PlaybackStopGraceSecond)
 	}
-	switch strings.ToLower(strings.TrimSpace(in.LogLevel)) {
-	case "", "debug", "info", "warn", "error":
+	logLevel := strings.ToLower(strings.TrimSpace(in.LogLevel))
+	if logLevel == "" {
+		logLevel = "info"
+	}
+	switch logLevel {
+	case "debug", "info", "warn", "error":
 	default:
 		return fmt.Errorf("invalid log_level %q", in.LogLevel)
 	}
@@ -128,7 +135,7 @@ func (s *Store) UpdateAppSettings(ctx context.Context, in AppSettings) error {
 		SettingDefaultDeliveryBaseURL:  baseURL,
 		SettingPlaybackHeartbeatSecond: strconv.Itoa(in.PlaybackHeartbeatSecond),
 		SettingPlaybackStopGraceSecond: strconv.Itoa(in.PlaybackStopGraceSecond),
-		SettingLogLevel:                strings.ToLower(strings.TrimSpace(in.LogLevel)),
+		SettingLogLevel:                logLevel,
 	}
 	for k, v := range pairs {
 		if _, err := tx.ExecContext(ctx,

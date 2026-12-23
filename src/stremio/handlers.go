@@ -20,6 +20,7 @@ import (
 const (
 	CatalogMoviesID      = "finrelay-movies"
 	CatalogSeriesID      = "finrelay-series"
+	CatalogLibraryPrefix = "finrelay-lib-"
 	catalogPageSize      = 100
 	maxWatchStateBodyLen = 256 << 10
 )
@@ -64,10 +65,11 @@ func NewService(
 
 // BuildManifest produces a user-tailored Stremio addon manifest.
 // The addon name displays only the Jellyfin server name (falling back to stream prefix / "FinRelay").
-func (s *Service) BuildManifest(user *store.User, srv *store.JellyfinServer) Manifest {
+// Each accessible Jellyfin movie/tvshows library view becomes its own catalog.
+func (s *Service) BuildManifest(user *store.User, srv *store.JellyfinServer, views []jellyfin.Item) Manifest {
 	addonName := manifestAddonName(user, srv)
 	resources := make([]any, 0, 5)
-	catalogs := make([]CatalogDefinition, 0, 2)
+	catalogs := make([]CatalogDefinition, 0, len(views))
 
 	if user.ShowCatalog || user.EnableSearch {
 		resources = append(resources, "catalog")
@@ -79,10 +81,27 @@ func (s *Service) BuildManifest(user *store.User, srv *store.JellyfinServer) Man
 			})
 		}
 		extra = append(extra, CatalogExtra{Name: "skip"})
-		catalogs = append(catalogs,
-			CatalogDefinition{Type: "movie", ID: CatalogMoviesID, Name: addonName + " Movies", Extra: extra},
-			CatalogDefinition{Type: "series", ID: CatalogSeriesID, Name: addonName + " Series", Extra: extra},
-		)
+
+		for _, v := range views {
+			mediaType, ok := mapViewCollectionType(v.CollectionType)
+			if !ok || strings.TrimSpace(v.ID) == "" || strings.TrimSpace(v.Name) == "" {
+				continue
+			}
+			catalogs = append(catalogs, CatalogDefinition{
+				Type:  mediaType,
+				ID:    CatalogLibraryPrefix + v.ID,
+				Name:  v.Name,
+				Extra: extra,
+			})
+		}
+
+		// Fallback if Jellyfin views could not be loaded or none matched standard movie/tvshows types.
+		if len(catalogs) == 0 {
+			catalogs = append(catalogs,
+				CatalogDefinition{Type: "movie", ID: CatalogMoviesID, Name: addonName + " Movies", Extra: extra},
+				CatalogDefinition{Type: "series", ID: CatalogSeriesID, Name: addonName + " Series", Extra: extra},
+			)
+		}
 	}
 
 	resources = append(resources, "meta", "stream")
@@ -113,14 +132,28 @@ func (s *Service) BuildManifest(user *store.User, srv *store.JellyfinServer) Man
 	}
 }
 
-// ServeManifest writes /{token}/manifest.json.
-func (s *Service) ServeManifest(w http.ResponseWriter, user *store.User, srv *store.JellyfinServer) {
-	writeJSON(w, http.StatusOK, s.BuildManifest(user, srv))
+// ServeManifest writes /{token}/manifest.json using the user's accessible Jellyfin libraries.
+func (s *Service) ServeManifest(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
+	var views []jellyfin.Item
+	if (user.ShowCatalog || user.EnableSearch) && srv != nil && s.jf != nil {
+		fetched, err := s.jf.GetUserViews(r.Context(), srv.InternalURL, credsForUser(user))
+		if errors.Is(err, jellyfin.ErrUnauthorized) {
+			if s.onUnauthorized != nil {
+				s.onUnauthorized(r.Context(), user.ID)
+			}
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "jellyfin authentication expired"})
+			return
+		}
+		if err == nil {
+			views = fetched
+		}
+	}
+	writeJSON(w, http.StatusOK, s.BuildManifest(user, srv, views))
 }
 
 // ServeCatalog handles /{token}/catalog/{type}/{id}.json and /{extra}.json.
 func (s *Service) ServeCatalog(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer, mediaType, catalogID, extraRaw string) {
-	jfType, ok := mapCatalogType(mediaType, catalogID)
+	jfType, parentID, ok := mapCatalogTarget(mediaType, catalogID)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, CatalogResponse{Metas: []MetaPreview{}})
 		return
@@ -137,12 +170,16 @@ func (s *Service) ServeCatalog(w http.ResponseWriter, r *http.Request, user *sto
 	}
 
 	creds := credsForUser(user)
-	resp, err := s.jf.GetItems(r.Context(), srv.InternalURL, creds, jellyfin.ItemsQuery{
+	q := jellyfin.ItemsQuery{
 		IncludeItemTypes: []string{jfType},
 		SearchTerm:       searchTerm,
 		StartIndex:       skip,
 		Limit:            catalogPageSize,
-	})
+	}
+	if parentID != "" {
+		q.ParentIDs = []string{parentID}
+	}
+	resp, err := s.jf.GetItems(r.Context(), srv.InternalURL, creds, q)
 	if err != nil {
 		s.handleUpstreamError(r.Context(), w, user, err, CatalogResponse{Metas: []MetaPreview{}})
 		return
@@ -278,7 +315,9 @@ func (s *Service) ServeStream(w http.ResponseWriter, r *http.Request, user *stor
 			URL:         buildStreamURL(deliveryBase, jfDirectBase, user, itemID, msID, info.PlaySessionID),
 			BehaviorHints: StreamBehaviorHints{
 				Filename:    parsedMedia.Filename,
+				FolderName:  buildAIOStreamsFolderName(parsedMedia),
 				VideoSize:   parsedMedia.Size,
+				Duration:    parsedMedia.DurationSeconds,
 				BingeGroup:  buildBingeGroup(user.ID, groupKey, parsedMedia),
 				NotWebReady: !parsedMedia.IsWebReady,
 			},
@@ -565,18 +604,41 @@ func (s *Service) handleUpstreamError(ctx context.Context, w http.ResponseWriter
 	writeJSON(w, http.StatusBadGateway, map[string]string{"error": "upstream jellyfin error"})
 }
 
-func mapCatalogType(mediaType, catalogID string) (string, bool) {
+func mapViewCollectionType(collectionType string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(collectionType)) {
+	case "movies":
+		return "movie", true
+	case "tvshows":
+		return "series", true
+	default:
+		return "", false
+	}
+}
+
+func mapCatalogTarget(mediaType, catalogID string) (string, string, bool) {
+	var jfType string
 	switch mediaType {
 	case "movie":
-		if catalogID == CatalogMoviesID {
-			return "Movie", true
-		}
+		jfType = "Movie"
 	case "series":
-		if catalogID == CatalogSeriesID {
-			return "Series", true
-		}
+		jfType = "Series"
+	default:
+		return "", "", false
 	}
-	return "", false
+	if strings.HasPrefix(catalogID, CatalogLibraryPrefix) {
+		libID := strings.TrimPrefix(catalogID, CatalogLibraryPrefix)
+		if libID != "" && !strings.ContainsAny(libID, `/\`) && libID != "." && libID != ".." {
+			return jfType, libID, true
+		}
+		return "", "", false
+	}
+	if mediaType == "movie" && catalogID == CatalogMoviesID {
+		return jfType, "", true
+	}
+	if mediaType == "series" && catalogID == CatalogSeriesID {
+		return jfType, "", true
+	}
+	return "", "", false
 }
 
 func parseCatalogExtra(raw string) (string, int) {
@@ -713,49 +775,133 @@ func formatStreamDescription(info jellyfin.MediaInfo, modeLabel string) string {
 		lines = append(lines, info.Filename)
 	}
 
-	videoParts := make([]string, 0, 4)
+	techParts := make([]string, 0, 6)
 	if info.Resolution != "" {
-		videoParts = append(videoParts, info.Resolution)
+		techParts = append(techParts, info.Resolution)
 	}
 	if info.VideoCodec != "" {
-		videoParts = append(videoParts, info.VideoCodec)
+		techParts = append(techParts, info.VideoCodec)
+	}
+	if info.BitDepth > 0 {
+		techParts = append(techParts, fmt.Sprintf("%dbit", info.BitDepth))
 	}
 	if info.HDR != "" {
-		videoParts = append(videoParts, info.HDR)
+		techParts = append(techParts, info.HDR)
+	}
+	if info.AudioSummary != "" {
+		techParts = append(techParts, info.AudioSummary)
 	}
 	if info.Container != "" {
-		videoParts = append(videoParts, info.Container)
+		techParts = append(techParts, info.Container)
 	}
-	if len(videoParts) > 0 {
-		lines = append(lines, "Video: "+strings.Join(videoParts, " | "))
+	if len(techParts) > 0 {
+		lines = append(lines, strings.Join(techParts, " • "))
 	}
 
-	if info.AudioSummary != "" || len(info.AudioLanguages) > 0 {
-		audioLine := "Audio: " + info.AudioSummary
-		if info.AudioSummary == "" {
-			audioLine = "Audio:"
+	// Emit flag emojis + English names on the audio line so AIOStreams' StreamParser extracts
+	// languages natively without accidentally treating subtitle-only languages as audio.
+	if len(info.AudioLanguages) > 0 {
+		labels := make([]string, 0, len(info.AudioLanguages))
+		for _, code := range info.AudioLanguages {
+			labels = append(labels, jellyfin.FormatLanguageLabel(code))
 		}
-		if len(info.AudioLanguages) > 0 {
-			audioLine += " [" + strings.Join(info.AudioLanguages, ", ") + "]"
-		}
-		lines = append(lines, strings.TrimSpace(audioLine))
+		lines = append(lines, strings.Join(labels, " • "))
 	}
 
 	if len(info.SubtitleLanguages) > 0 {
-		lines = append(lines, "Subs: ["+strings.Join(info.SubtitleLanguages, ", ")+"]")
+		names := make([]string, 0, len(info.SubtitleLanguages))
+		for _, code := range info.SubtitleLanguages {
+			names = append(names, jellyfin.LanguageDisplayName(code))
+		}
+		lines = append(lines, "Subs: "+strings.Join(names, ", "))
 	}
 
-	metaParts := make([]string, 0, 3)
+	metaParts := make([]string, 0, 4)
 	if s := jellyfin.FormatBytes(info.Size); s != "" {
-		metaParts = append(metaParts, s)
+		metaParts = append(metaParts, "📦 "+s)
 	}
 	if b := jellyfin.FormatBitrate(info.Bitrate); b != "" {
 		metaParts = append(metaParts, b)
+	}
+	if d := jellyfin.FormatDuration(info.DurationSeconds); d != "" {
+		metaParts = append(metaParts, d)
 	}
 	metaParts = append(metaParts, modeLabel)
 	lines = append(lines, strings.Join(metaParts, " • "))
 
 	return strings.Join(lines, "\n")
+}
+
+// buildAIOStreamsFolderName appends probed Jellyfin technical tags to the filename stem
+// (without modifying behaviorHints.filename) so AIOStreams' FileParser populates resolution,
+// encode, visualTags, audioTags, and audioChannels even when the file on disk is cleanly named.
+func buildAIOStreamsFolderName(info jellyfin.MediaInfo) string {
+	stem := info.Filename
+	if dot := strings.LastIndex(stem, "."); dot > 0 {
+		stem = stem[:dot]
+	}
+	stem = strings.TrimSpace(stem)
+	if stem == "" {
+		return ""
+	}
+	lowerFile := strings.ToLower(info.Filename)
+
+	var tags []string
+	addIfMissing := func(token string, aliases ...string) {
+		if token == "" {
+			return
+		}
+		checks := append([]string{strings.ToLower(token)}, aliases...)
+		for _, alias := range checks {
+			if alias != "" && strings.Contains(lowerFile, alias) {
+				return
+			}
+		}
+		tags = append(tags, token)
+	}
+
+	addIfMissing(info.Resolution)
+	switch info.VideoCodec {
+	case "HEVC":
+		addIfMissing("HEVC", "h265", "h.265", "x265")
+	case "H.264":
+		addIfMissing("H.264", "h264", "avc", "x264")
+	default:
+		addIfMissing(info.VideoCodec)
+	}
+	if info.BitDepth > 0 {
+		addIfMissing(fmt.Sprintf("%dbit", info.BitDepth), fmt.Sprintf("%d-bit", info.BitDepth))
+	}
+	for _, tok := range strings.Fields(info.HDR) {
+		if tok == "DV" {
+			addIfMissing("DV", "dovi", "dolby vision")
+		} else {
+			addIfMissing(tok)
+		}
+	}
+	if info.AudioCodecTag != "" {
+		switch info.AudioCodecTag {
+		case "TrueHD Atmos":
+			addIfMissing("TrueHD", "truehd")
+			addIfMissing("Atmos")
+		case "EAC3 Atmos":
+			addIfMissing("DDP", "eac3", "dd+")
+			addIfMissing("Atmos")
+		case "EAC3":
+			addIfMissing("DDP", "eac3", "dd+")
+		case "DTS-HD MA":
+			addIfMissing("DTS-HD.MA", "dts-hd ma", "dtshd")
+		case "DTS:X":
+			addIfMissing("DTS-X", "dts:x", "dtsx")
+		default:
+			addIfMissing(strings.ReplaceAll(info.AudioCodecTag, " ", "."))
+		}
+	}
+	addIfMissing(info.AudioChannels)
+	if len(tags) == 0 {
+		return ""
+	}
+	return strings.Join(append([]string{stem}, tags...), ".")
 }
 
 func buildBingeGroup(userID, groupKey string, info jellyfin.MediaInfo) string {

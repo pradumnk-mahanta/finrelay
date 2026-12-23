@@ -132,10 +132,14 @@ type Stream struct {
 	BehaviorHints StreamBehaviorHints `json:"behaviorHints"`
 }
 
-// StreamBehaviorHints exposes filename, byte size, grouping, and web-readiness hints.
+// StreamBehaviorHints exposes filename, byte size, duration, grouping, and web-readiness hints.
+// folderName carries probed Jellyfin tags so AIOStreams' FileParser populates resolution,
+// encode, visualTags, audioTags, and audioChannels even when the file on disk is cleanly named.
 type StreamBehaviorHints struct {
 	Filename    string `json:"filename,omitempty"`
+	FolderName  string `json:"folderName,omitempty"`
 	VideoSize   int64  `json:"videoSize,omitempty"`
+	Duration    int64  `json:"duration,omitempty"`
 	BingeGroup  string `json:"bingeGroup,omitempty"`
 	NotWebReady bool   `json:"notWebReady,omitempty"`
 }

@@ -11,11 +11,8 @@ import (
 )
 
 // ResolveDeliveryBaseURL chooses the base URL used to construct /proxy/... links in Proxied Mode:
-// per-user override > global default setting > sanitized X-Forwarded-* / request Host headers.
-func ResolveDeliveryBaseURL(r *http.Request, user *store.User, globalDefault string) string {
-	if user != nil && strings.TrimSpace(user.DeliveryBaseURLOverride) != "" {
-		return strings.TrimRight(strings.TrimSpace(user.DeliveryBaseURLOverride), "/")
-	}
+// global Public Delivery URL setting > sanitized X-Forwarded-* / request Host headers.
+func ResolveDeliveryBaseURL(r *http.Request, _ *store.User, globalDefault string) string {
 	if strings.TrimSpace(globalDefault) != "" {
 		return strings.TrimRight(strings.TrimSpace(globalDefault), "/")
 	}
@@ -45,11 +42,8 @@ func ResolveDeliveryBaseURL(r *http.Request, user *store.User, globalDefault str
 }
 
 // ResolveDirectJellyfinBaseURL chooses the Jellyfin base URL handed to clients in Direct Mode:
-// per-user override > server PublicURL > server InternalURL.
-func ResolveDirectJellyfinBaseURL(user *store.User, srv *store.JellyfinServer) string {
-	if user != nil && strings.TrimSpace(user.DirectJellyfinURLOverride) != "" {
-		return strings.TrimRight(strings.TrimSpace(user.DirectJellyfinURLOverride), "/")
-	}
+// server PublicURL > server InternalURL.
+func ResolveDirectJellyfinBaseURL(_ *store.User, srv *store.JellyfinServer) string {
 	if strings.TrimSpace(srv.PublicURL) != "" {
 		return strings.TrimRight(strings.TrimSpace(srv.PublicURL), "/")
 	}

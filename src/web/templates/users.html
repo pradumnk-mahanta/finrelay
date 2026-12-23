@@ -88,21 +88,12 @@
       </div>
       <p class="muted small">Jellyfin: {{.JellyfinUsername}} on {{.ServerName}} • Device: <code>{{.JellyfinDeviceID}}</code></p>
       <div class="url-box">
-        <span class="label">Internal / AIOStreams Manifest URL</span>
+        <span class="label">Manifest URL</span>
         <div class="url-row">
-          <input type="text" readonly value="{{.InternalManifestURL}}" id="internal-{{.ID}}">
-          <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#internal-{{.ID}}">Copy</button>
+          <input type="text" readonly value="{{.ManifestURL}}" id="manifest-{{.ID}}">
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#manifest-{{.ID}}">Copy</button>
         </div>
       </div>
-      {{if .PublicManifestURL}}
-      <div class="url-box">
-        <span class="label">Public Manifest URL</span>
-        <div class="url-row">
-          <input type="text" readonly value="{{.PublicManifestURL}}" id="public-{{.ID}}">
-          <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#public-{{.ID}}">Copy</button>
-        </div>
-      </div>
-      {{end}}
     </div>
     {{end}}
   {{else}}

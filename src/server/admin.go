@@ -390,57 +390,47 @@ func (a *adminApp) activeSessions() []playback.ActiveSessionSnapshot {
 }
 
 type adminUserDTO struct {
-	ID                        string           `json:"id"`
-	ServerID                  string           `json:"server_id"`
-	ServerName                string           `json:"server_name,omitempty"`
-	DisplayName               string           `json:"display_name"`
-	JellyfinUsername          string           `json:"jellyfin_username"`
-	JellyfinUserID            string           `json:"jellyfin_user_id"`
-	JellyfinDeviceID          string           `json:"jellyfin_device_id"`
-	AuthStatus                store.AuthStatus `json:"auth_status"`
-	DeliveryMode              store.DeliveryMode `json:"delivery_mode"`
-	DeliveryBaseURLOverride   string           `json:"delivery_base_url_override,omitempty"`
-	DirectJellyfinURLOverride string           `json:"direct_jellyfin_url_override,omitempty"`
-	ShowCatalog               bool             `json:"show_catalog"`
-	EnableSearch              bool             `json:"enable_search"`
-	EnableSubtitles           bool             `json:"enable_subtitles"`
-	StreamNamePrefix          string           `json:"stream_name_prefix,omitempty"`
-	Enabled                   bool             `json:"enabled"`
-	LastSeenAt                *time.Time       `json:"last_seen_at,omitempty"`
-	InternalManifestURL       string           `json:"internal_manifest_url"`
-	PublicManifestURL         string           `json:"public_manifest_url,omitempty"`
+	ID               string             `json:"id"`
+	ServerID         string             `json:"server_id"`
+	ServerName       string             `json:"server_name,omitempty"`
+	DisplayName      string             `json:"display_name"`
+	JellyfinUsername string             `json:"jellyfin_username"`
+	JellyfinUserID   string             `json:"jellyfin_user_id"`
+	JellyfinDeviceID string             `json:"jellyfin_device_id"`
+	AuthStatus       store.AuthStatus   `json:"auth_status"`
+	DeliveryMode     store.DeliveryMode `json:"delivery_mode"`
+	ShowCatalog      bool               `json:"show_catalog"`
+	EnableSearch     bool               `json:"enable_search"`
+	EnableSubtitles  bool               `json:"enable_subtitles"`
+	StreamNamePrefix string             `json:"stream_name_prefix,omitempty"`
+	Enabled          bool               `json:"enabled"`
+	LastSeenAt       *time.Time         `json:"last_seen_at,omitempty"`
+	ManifestURL      string             `json:"manifest_url"`
 }
 
 func (a *adminApp) toUserDTO(u store.User, srvName string, globalDeliveryBase string) adminUserDTO {
-	internalURL := fmt.Sprintf("http://finrelay:%d/%s/manifest.json", a.deliveryPort(), u.ManifestToken)
-	publicBase := strings.TrimRight(strings.TrimSpace(u.DeliveryBaseURLOverride), "/")
-	if publicBase == "" {
-		publicBase = strings.TrimRight(strings.TrimSpace(globalDeliveryBase), "/")
+	base := strings.TrimRight(strings.TrimSpace(globalDeliveryBase), "/")
+	if base == "" {
+		base = fmt.Sprintf("http://127.0.0.1:%d", a.deliveryPort())
 	}
-	publicURL := ""
-	if publicBase != "" {
-		publicURL = fmt.Sprintf("%s/%s/manifest.json", publicBase, u.ManifestToken)
-	}
+	manifestURL := fmt.Sprintf("%s/%s/manifest.json", base, u.ManifestToken)
 	return adminUserDTO{
-		ID:                        u.ID,
-		ServerID:                  u.ServerID,
-		ServerName:                srvName,
-		DisplayName:               u.DisplayName,
-		JellyfinUsername:          u.JellyfinUsername,
-		JellyfinUserID:            u.JellyfinUserID,
-		JellyfinDeviceID:          u.JellyfinDeviceID,
-		AuthStatus:                u.AuthStatus,
-		DeliveryMode:              u.DeliveryMode,
-		DeliveryBaseURLOverride:   u.DeliveryBaseURLOverride,
-		DirectJellyfinURLOverride: u.DirectJellyfinURLOverride,
-		ShowCatalog:               u.ShowCatalog,
-		EnableSearch:              u.EnableSearch,
-		EnableSubtitles:           u.EnableSubtitles,
-		StreamNamePrefix:          u.StreamNamePrefix,
-		Enabled:                   u.Enabled,
-		LastSeenAt:                u.LastSeenAt,
-		InternalManifestURL:       internalURL,
-		PublicManifestURL:         publicURL,
+		ID:               u.ID,
+		ServerID:         u.ServerID,
+		ServerName:       srvName,
+		DisplayName:      u.DisplayName,
+		JellyfinUsername: u.JellyfinUsername,
+		JellyfinUserID:   u.JellyfinUserID,
+		JellyfinDeviceID: u.JellyfinDeviceID,
+		AuthStatus:       u.AuthStatus,
+		DeliveryMode:     u.DeliveryMode,
+		ShowCatalog:      u.ShowCatalog,
+		EnableSearch:     u.EnableSearch,
+		EnableSubtitles:  u.EnableSubtitles,
+		StreamNamePrefix: u.StreamNamePrefix,
+		Enabled:          u.Enabled,
+		LastSeenAt:       u.LastSeenAt,
+		ManifestURL:      manifestURL,
 	}
 }
 

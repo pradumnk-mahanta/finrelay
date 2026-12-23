@@ -128,7 +128,7 @@ func NewDeliveryMux(
 	mux.HandleFunc("GET /health", handleHealth(st, version))
 
 	mux.HandleFunc("GET /{token}/manifest.json", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
-		stremioSvc.ServeManifest(w, user, srv)
+		stremioSvc.ServeManifest(w, r, user, srv)
 	}))
 
 	mux.HandleFunc("GET /{token}/catalog/{type}/{id}", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {

@@ -329,13 +329,14 @@ func TestFindItemFallbackWhenAnyProviderIdEqualsIgnored(t *testing.T) {
 
 func TestParseMediaSourceAndLanguages(t *testing.T) {
 	ms := MediaSource{
-		ID:        "ms1",
-		Path:      `D:\Media\Movies\The.Matrix.1999.2160p.DV.HDR10.mkv`,
-		Container: "mkv",
-		Size:      42_949_672_960,
-		Bitrate:   52_500_000,
+		ID:           "ms1",
+		Path:         `D:\Media\Movies\The.Matrix.1999.2160p.DV.HDR10.mkv`,
+		Container:    "mkv",
+		Size:         42_949_672_960,
+		Bitrate:      52_500_000,
+		RunTimeTicks: 8160 * 10_000_000,
 		MediaStreams: []MediaStream{
-			{Type: "Video", Codec: "hevc", Width: 3840, Height: 1600, VideoRangeType: "DOVIWithHDR10", DvProfile: 7},
+			{Type: "Video", Codec: "hevc", Width: 3840, Height: 1600, BitDepth: 10, VideoRangeType: "DOVIWithHDR10", DvProfile: 7},
 			{Type: "Audio", Codec: "truehd", Profile: "Dolby TrueHD + Dolby Atmos", Channels: 8, Language: "eng"},
 			{Type: "Audio", Codec: "ac3", Channels: 6, Language: "es-MX"},
 			{Type: "Subtitle", Codec: "subrip", Language: "en"},
@@ -348,11 +349,20 @@ func TestParseMediaSourceAndLanguages(t *testing.T) {
 	if info.Filename != "The.Matrix.1999.2160p.DV.HDR10.mkv" {
 		t.Errorf("Filename = %q", info.Filename)
 	}
-	if info.Resolution != "2160p" || info.VideoCodec != "HEVC" || info.HDR != "DV HDR10" {
+	if info.Resolution != "2160p" || info.VideoCodec != "HEVC" || info.BitDepth != 10 || info.HDR != "DV HDR10" || info.DurationSeconds != 8160 {
 		t.Errorf("unexpected video info: %+v", info)
 	}
 	if info.AudioSummary != "TrueHD Atmos 7.1" {
 		t.Errorf("AudioSummary = %q", info.AudioSummary)
+	}
+	if got := FormatDuration(info.DurationSeconds); got != "2h 16m" {
+		t.Errorf("FormatDuration = %q, want 2h 16m", got)
+	}
+	if got := FormatLanguageLabel("eng"); got != "🇬🇧 English" {
+		t.Errorf("FormatLanguageLabel(eng) = %q", got)
+	}
+	if got := FormatLanguageLabel("tam"); got != "Tamil" {
+		t.Errorf("FormatLanguageLabel(tam) = %q, want unflagged Tamil", got)
 	}
 	if info.IsWebReady {
 		t.Errorf("MKV should not be marked web-ready")

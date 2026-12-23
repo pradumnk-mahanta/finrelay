@@ -103,6 +103,87 @@ func NormalizeSubtitleCodec(codec string) (string, bool) {
 	}
 }
 
+type langMeta struct {
+	name string
+	flag string
+}
+
+// iso6392Display maps canonical 3-letter ISO-639-2 codes to English display names and
+// unambiguous regional-indicator flag emojis recognized by AIOStreams' StreamParser.
+var iso6392Display = map[string]langMeta{
+	"ara": {name: "Arabic", flag: "🇸🇦"},
+	"ben": {name: "Bengali", flag: "🇧🇩"},
+	"bul": {name: "Bulgarian", flag: "🇧🇬"},
+	"cat": {name: "Catalan"},
+	"chi": {name: "Chinese", flag: "🇨🇳"},
+	"cze": {name: "Czech", flag: "🇨🇿"},
+	"dan": {name: "Danish", flag: "🇩🇰"},
+	"dut": {name: "Dutch", flag: "🇳🇱"},
+	"eng": {name: "English", flag: "🇬🇧"},
+	"est": {name: "Estonian", flag: "🇪🇪"},
+	"fin": {name: "Finnish", flag: "🇫🇮"},
+	"fre": {name: "French", flag: "🇫🇷"},
+	"ger": {name: "German", flag: "🇩🇪"},
+	"gre": {name: "Greek", flag: "🇬🇷"},
+	"heb": {name: "Hebrew", flag: "🇮🇱"},
+	"hin": {name: "Hindi", flag: "🇮🇳"},
+	"hrv": {name: "Croatian", flag: "🇭🇷"},
+	"hun": {name: "Hungarian", flag: "🇭🇺"},
+	"ice": {name: "Icelandic", flag: "🇮🇸"},
+	"ind": {name: "Indonesian", flag: "🇮🇩"},
+	"ita": {name: "Italian", flag: "🇮🇹"},
+	"jpn": {name: "Japanese", flag: "🇯🇵"},
+	"kor": {name: "Korean", flag: "🇰🇷"},
+	"lav": {name: "Latvian", flag: "🇱🇻"},
+	"lit": {name: "Lithuanian", flag: "🇱🇹"},
+	"may": {name: "Malay", flag: "🇲🇾"},
+	"nob": {name: "Norwegian", flag: "🇳🇴"},
+	"nno": {name: "Norwegian", flag: "🇳🇴"},
+	"nor": {name: "Norwegian", flag: "🇳🇴"},
+	"per": {name: "Persian", flag: "🇮🇷"},
+	"pol": {name: "Polish", flag: "🇵🇱"},
+	"por": {name: "Portuguese", flag: "🇵🇹"},
+	"rum": {name: "Romanian", flag: "🇷🇴"},
+	"rus": {name: "Russian", flag: "🇷🇺"},
+	"slo": {name: "Slovak", flag: "🇸🇰"},
+	"slv": {name: "Slovenian", flag: "🇸🇮"},
+	"spa": {name: "Spanish", flag: "🇪🇸"},
+	"srp": {name: "Serbian", flag: "🇷🇸"},
+	"swe": {name: "Swedish", flag: "🇸🇪"},
+	"tam": {name: "Tamil"},
+	"tel": {name: "Telugu"},
+	"tha": {name: "Thai", flag: "🇹🇭"},
+	"tur": {name: "Turkish", flag: "🇹🇷"},
+	"ukr": {name: "Ukrainian", flag: "🇺🇦"},
+	"urd": {name: "Urdu", flag: "🇵🇰"},
+	"vie": {name: "Vietnamese", flag: "🇻🇳"},
+}
+
+// LanguageDisplayName returns a human-readable English name for an ISO-639-2 code.
+func LanguageDisplayName(code string) string {
+	if m, ok := iso6392Display[strings.ToLower(strings.TrimSpace(code))]; ok {
+		return m.name
+	}
+	return strings.ToUpper(strings.TrimSpace(code))
+}
+
+// LanguageFlag returns an unambiguous flag emoji for an ISO-639-2 code, or "" if none.
+func LanguageFlag(code string) string {
+	if m, ok := iso6392Display[strings.ToLower(strings.TrimSpace(code))]; ok {
+		return m.flag
+	}
+	return ""
+}
+
+// FormatLanguageLabel formats an ISO-639-2 code as "<flag> <Name>" (or "<Name>" when unflagged).
+func FormatLanguageLabel(code string) string {
+	name := LanguageDisplayName(code)
+	if flag := LanguageFlag(code); flag != "" {
+		return flag + " " + name
+	}
+	return name
+}
+
 func isASCIIAlpha(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] < 'a' || s[i] > 'z' {

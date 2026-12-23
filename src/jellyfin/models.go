@@ -173,6 +173,7 @@ type MediaStream struct {
 	Profile         string `json:"Profile"`
 	Width           int    `json:"Width"`
 	Height          int    `json:"Height"`
+	BitDepth        int    `json:"BitDepth"`
 	Channels        int    `json:"Channels"`
 	ChannelLayout   string `json:"ChannelLayout"`
 	BitRate         int64  `json:"BitRate"`

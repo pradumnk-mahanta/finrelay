@@ -230,7 +230,8 @@ h3 {
 }
 
 .inline-form {
-  display: inline;
+  display: inline-flex;
+  align-items: center;
   margin: 0;
 }
 
@@ -301,11 +302,16 @@ select:focus {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0.55rem 0.95rem;
+  padding: 0 0.95rem;
+  height: 2.35rem;
   border-radius: 8px;
   border: 1px solid transparent;
+  font-family: inherit;
   font-size: 0.9rem;
   font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  vertical-align: middle;
   cursor: pointer;
   text-decoration: none;
 }
@@ -315,8 +321,72 @@ select:focus {
 }
 
 .btn-sm {
-  padding: 0.35rem 0.7rem;
+  padding: 0 0.75rem;
+  height: 2rem;
   font-size: 0.82rem;
+}
+
+.btn-uniform {
+  height: 2.35rem;
+  padding: 0 1.1rem;
+}
+
+.form-actions-end {
+  justify-content: flex-end;
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  cursor: pointer;
+  user-select: none;
+}
+
+.toggle input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.toggle-slider {
+  position: relative;
+  width: 2.4rem;
+  height: 1.35rem;
+  border-radius: 999px;
+  background: var(--border);
+  transition: background 0.15s ease;
+}
+
+.toggle-slider::after {
+  content: "";
+  position: absolute;
+  top: 0.175rem;
+  left: 0.175rem;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  background: var(--text);
+  transition: transform 0.15s ease;
+}
+
+.toggle input:checked + .toggle-slider {
+  background: var(--accent);
+}
+
+.toggle input:checked + .toggle-slider::after {
+  transform: translateX(1.05rem);
+}
+
+.toggle input:focus-visible + .toggle-slider {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.toggle-label {
+  font-size: 0.88rem;
+  color: var(--muted);
 }
 
 .btn-primary {
