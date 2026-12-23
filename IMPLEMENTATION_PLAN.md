@@ -265,7 +265,7 @@ All proxy endpoints validate that path params contain only safe characters (UUID
    - Returns `{ "status": "ok", "version": "..." }` for Docker healthchecks.
 
 5. **`GET|HEAD /logo.png`**
-   - Serves the embedded 256×256 PNG brand icon (`manifest.logo` points to `{deliveryBase}/logo.png`) with `Content-Type: image/png` and `Cache-Control: public, max-age=86400`.
+   - Serves the embedded 256×256 PNG brand icon with `Content-Type: image/png` and `Cache-Control: public, max-age=86400`. `manifest.logo` uses `{deliveryBase}/logo.png` when served over HTTPS, falling back to `https://raw.githubusercontent.com/pradumnk-mahanta/finrelay/main/src/web/static/logo.png` on plain HTTP setups.
 
 ### 5.3 AIOStreams Parser & Future Marketplace Preset Compatibility
 AIOStreams Marketplace presets (`packages/core/src/presets/` in `Viren070/AIOStreams`) wrap external HTTP Stremio addons regardless of backend language (for example, StremThru and Bitmagnet are written in Go, Comet in Python, and Zilean in C#). FinRelay will follow a stable, deterministic stream formatting contract from Day 1 so it works seamlessly with AIOStreams' **Custom** addon parser today and is straightforward to submit as an official **AIOStreams Marketplace Preset** later:

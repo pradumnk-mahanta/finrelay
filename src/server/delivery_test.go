@@ -199,7 +199,7 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &aliceManifest); err != nil {
 		t.Fatalf("decode alice manifest: %v", err)
 	}
-	if aliceManifest.Name != "FinRelay · Home" || aliceManifest.Logo != "http://example.com/logo.png" ||
+	if aliceManifest.Name != "FinRelay · Home" || aliceManifest.Logo != stremio.DefaultLogoURL ||
 		len(aliceManifest.Catalogs) != 2 ||
 		aliceManifest.Catalogs[0].ID != "finrelay-lib-lib-movies" || aliceManifest.Catalogs[0].Name != "Movies" ||
 		aliceManifest.Catalogs[1].ID != "finrelay-lib-lib-shows" || aliceManifest.Catalogs[1].Name != "TV Shows" ||
