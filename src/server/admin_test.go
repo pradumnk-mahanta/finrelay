@@ -74,7 +74,7 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 	jfClient := jellyfin.NewClient("0.1.0-test", mockJF.Client())
 	res := resolver.New(jfClient, resolver.DefaultCacheTTL)
 
-	deliveryMux := NewDeliveryMux(st, jfClient, res, nil, logger, "0.1.0-test")
+	deliveryMux := NewDeliveryMux(st, jfClient, res, nil, nil, logger, "0.1.0-test")
 	adminMux, err := NewAdminMux(AdminDeps{
 		Config:   cfg,
 		Store:    st,
@@ -193,10 +193,10 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 		t.Fatalf("unexpected internal manifest URL: %s", userDTO.InternalManifestURL)
 	}
 
-	// 6. Libraries & built-in lookup tester (rewrites host port to delivery :7000).
+	// 6. Library override route removed; built-in lookup tester rewrites host port to delivery :7000.
 	libRec := apiDo(http.MethodGet, "/api/users/"+userDTO.ID+"/libraries", "", false)
-	if libRec.Code != http.StatusOK || !strings.Contains(libRec.Body.String(), "lib-movies") {
-		t.Fatalf("libraries = (%d, %s)", libRec.Code, libRec.Body.String())
+	if libRec.Code != http.StatusNotFound {
+		t.Fatalf("removed libraries endpoint = (%d, %s), want 404", libRec.Code, libRec.Body.String())
 	}
 	lookupRec := apiDo(http.MethodPost, "/api/users/"+userDTO.ID+"/lookup", `{"id":"tt0133093","type":"movie"}`, true)
 	if lookupRec.Code != http.StatusOK ||
@@ -238,7 +238,7 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 		t.Fatalf("settings = (%d, %s), logLevel=%v", setRec.Code, setRec.Body.String(), logLevel.Level())
 	}
 
-	// 9. Authenticated HTML pages render cleanly without template errors.
+	// 9. Authenticated HTML pages render cleanly without template errors or library checkboxes.
 	for _, page := range []string{"/", "/servers", "/users", "/users/" + userDTO.ID + "/edit", "/settings"} {
 		req := httptest.NewRequest(http.MethodGet, page, nil)
 		req.AddCookie(sessionCookie)
@@ -246,6 +246,9 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 		adminMux.ServeHTTP(rr, req)
 		if rr.Code != http.StatusOK {
 			t.Errorf("GET %s = %d, want 200", page, rr.Code)
+		}
+		if strings.Contains(rr.Body.String(), "allowed_library_ids") {
+			t.Errorf("GET %s should not render library checkboxes", page)
 		}
 	}
 

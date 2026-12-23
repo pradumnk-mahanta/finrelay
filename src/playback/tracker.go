@@ -18,6 +18,10 @@ const (
 	DefaultHeartbeat       = 10 * time.Second
 	DefaultStopGrace       = 30 * time.Second
 	minOffsetUpdateBytes   = 64 * 1024
+	maxDedupeEntries       = 2048
+	dedupeTTL              = 24 * time.Hour
+	externalSessionMaxIdle = 4 * time.Hour
+	ticksPerMillisecond    = 10_000
 )
 
 // Options tunes playback activation, heartbeat, and grace-window timings.
@@ -48,6 +52,7 @@ type ActiveSessionSnapshot struct {
 	Title             string    `json:"title"`
 	MediaSourceID     string    `json:"media_source_id"`
 	DeliveryMode      string    `json:"delivery_mode"`
+	Source            string    `json:"source"`
 	PositionTicks     int64     `json:"position_ticks"`
 	RunTimeTicks      int64     `json:"runtime_ticks"`
 	ProgressPercent   float64   `json:"progress_percent"`
@@ -55,10 +60,23 @@ type ActiveSessionSnapshot struct {
 	ElapsedSeconds    int64     `json:"elapsed_seconds"`
 	ActiveConnections int       `json:"active_connections"`
 	InGraceWindow     bool      `json:"in_grace_window"`
+	IsPaused          bool      `json:"is_paused"`
 }
 
-// Tracker coordinates proxied playback sessions per user, coalescing concurrent/sequential
-// Range requests into a single Jellyfin Playing / Progress / Stopped lifecycle.
+// ExternalPlaybackEvent carries an AIOStreams watch_state v2 transition (start, pause, stop).
+type ExternalPlaybackEvent struct {
+	EventID    string
+	Event      string // "start", "pause", "stop"
+	User       *store.User
+	Server     *store.JellyfinServer
+	ItemID     string
+	PositionMs *int64
+	DurationMs *int64
+	Played     bool
+}
+
+// Tracker coordinates proxied and watch_state playback sessions per user, coalescing concurrent
+// Range requests and external transitions into a single Jellyfin Playing / Progress / Stopped lifecycle.
 type Tracker struct {
 	jf              *jellyfin.Client
 	activationBytes int64
@@ -70,7 +88,8 @@ type Tracker struct {
 	nowFn           func() time.Time
 
 	mu          sync.Mutex
-	sessions    map[string]*session // keyed by userID (one active session per user)
+	sessions    map[string]*session  // keyed by userID (one active session per user)
+	seenEvents  map[string]time.Time // keyed by userID + "\x00" + eventID for idempotency
 	closed      bool
 	wg          sync.WaitGroup
 	rootCtx     context.Context
@@ -78,16 +97,20 @@ type Tracker struct {
 }
 
 type session struct {
-	userID        string
-	displayName   string
-	serverURL     string
-	creds         jellyfin.Creds
-	itemID        string
-	mediaSourceID string
-	title         string
-	playSessionID string
-	totalBytes    int64
-	runTimeTicks  int64
+	userID           string
+	displayName      string
+	serverURL        string
+	deliveryMode     string
+	creds            jellyfin.Creds
+	itemID           string
+	mediaSourceID    string
+	title            string
+	playSessionID    string
+	totalBytes       int64
+	runTimeTicks     int64
+	externallyDriven bool
+	isPaused         bool
+	lastEventAt      time.Time
 
 	startedAt     time.Time
 	lastProgress  time.Time
@@ -135,9 +158,253 @@ func NewTracker(jf *jellyfin.Client, opts Options) *Tracker {
 		logger:          opts.Logger,
 		nowFn:           opts.Now,
 		sessions:        make(map[string]*session),
+		seenEvents:      make(map[string]time.Time),
 		rootCtx:         rootCtx,
 		cancelRoot:      cancel,
 	}
+}
+
+// ClaimEventID records a watch_state idempotency ID scoped per user.
+// Returns false if the event ID was already processed within dedupeTTL.
+func (t *Tracker) ClaimEventID(userID, eventID string) bool {
+	if eventID == "" {
+		return true
+	}
+	key := userID + "\x00" + eventID
+	now := t.nowFn()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if exp, exists := t.seenEvents[key]; exists && now.Before(exp) {
+		return false
+	}
+	if len(t.seenEvents) >= maxDedupeEntries {
+		for k, exp := range t.seenEvents {
+			if !now.Before(exp) {
+				delete(t.seenEvents, k)
+			}
+		}
+		if len(t.seenEvents) >= maxDedupeEntries {
+			clear(t.seenEvents)
+		}
+	}
+	t.seenEvents[key] = now.Add(dedupeTTL)
+	return true
+}
+
+// ReleaseEventID removes a previously claimed idempotency key so a transient 5xx failure
+// can be cleanly retried by AIOStreams.
+func (t *Tracker) ReleaseEventID(userID, eventID string) {
+	if eventID == "" {
+		return
+	}
+	key := userID + "\x00" + eventID
+	t.mu.Lock()
+	delete(t.seenEvents, key)
+	t.mu.Unlock()
+}
+
+// ReportExternalEvent handles AIOStreams watch_state v2 playback transitions (start, pause, stop)
+// for both Direct and Proxied delivery modes. When a Proxied session is already active for the same
+// item, it upgrades that session in place with exact player timestamps to avoid double-reporting Playing.
+func (t *Tracker) ReportExternalEvent(ctx context.Context, ev ExternalPlaybackEvent) error {
+	now := t.nowFn()
+	creds := jellyfin.Creds{
+		UserID:      ev.User.JellyfinUserID,
+		AccessToken: ev.User.JellyfinAccessToken,
+		DeviceID:    ev.User.JellyfinDeviceID,
+		DeviceName:  "FinRelay",
+	}
+
+	switch ev.Event {
+	case "start", "pause":
+		paused := ev.Event == "pause"
+		var (
+			needStart  bool
+			prevToStop *session
+			targetSess *session
+		)
+
+		t.mu.Lock()
+		if t.closed {
+			t.mu.Unlock()
+			return nil
+		}
+
+		cur := t.sessions[ev.User.ID]
+		if cur != nil && !cur.stopped && cur.itemID == ev.ItemID {
+			targetSess = cur
+			if cur.graceTimer != nil {
+				cur.graceTimer.Stop()
+				cur.graceTimer = nil
+				cur.stopGraceEnd = time.Time{}
+			}
+			targetSess.creds = creds
+			targetSess.serverURL = ev.Server.InternalURL
+			targetSess.deliveryMode = string(ev.User.DeliveryMode)
+			targetSess.externallyDriven = true
+			targetSess.isPaused = paused
+			targetSess.lastEventAt = now
+			if ev.DurationMs != nil && *ev.DurationMs > 0 {
+				targetSess.runTimeTicks = *ev.DurationMs * ticksPerMillisecond
+			}
+			if ev.PositionMs != nil && *ev.PositionMs >= 0 {
+				targetSess.lastPosTicks = clampTicks(*ev.PositionMs*ticksPerMillisecond, targetSess.runTimeTicks)
+				targetSess.lastProgress = now
+			}
+			if !targetSess.activated {
+				targetSess.activated = true
+				targetSess.startedAt = now
+				needStart = true
+			}
+		} else {
+			if cur != nil && !cur.stopped {
+				if cur.activated {
+					prevToStop = cur
+				}
+				cur.stopped = true
+				if cur.graceTimer != nil {
+					cur.graceTimer.Stop()
+					cur.graceTimer = nil
+				}
+				closeHeartbeatLocked(cur)
+			}
+			var runTicks, posTicks int64
+			if ev.DurationMs != nil && *ev.DurationMs > 0 {
+				runTicks = *ev.DurationMs * ticksPerMillisecond
+			}
+			if ev.PositionMs != nil && *ev.PositionMs >= 0 {
+				posTicks = clampTicks(*ev.PositionMs*ticksPerMillisecond, runTicks)
+			}
+			targetSess = &session{
+				userID:           ev.User.ID,
+				displayName:      ev.User.DisplayName,
+				serverURL:        ev.Server.InternalURL,
+				deliveryMode:     string(ev.User.DeliveryMode),
+				creds:            creds,
+				itemID:           ev.ItemID,
+				title:            ev.ItemID,
+				runTimeTicks:     runTicks,
+				externallyDriven: true,
+				isPaused:         paused,
+				lastEventAt:      now,
+				startedAt:        now,
+				lastProgress:     now,
+				lastPosTicks:     posTicks,
+				activated:        true,
+				heartbeatStop:    make(chan struct{}),
+			}
+			t.sessions[ev.User.ID] = targetSess
+			needStart = true
+		}
+		t.mu.Unlock()
+
+		if prevToStop != nil {
+			t.sendStop(ctx, prevToStop)
+		}
+		if needStart {
+			targetSess.startOnce.Do(func() {
+				t.wg.Add(1)
+				go func() {
+					defer t.wg.Done()
+					t.activateAndLoop(targetSess)
+				}()
+			})
+			return nil
+		}
+		// Existing session updated in place: push immediate Progress transition to Jellyfin.
+		prog := t.snapshotReport(targetSess)
+		if err := t.jf.ReportPlaybackProgress(ctx, targetSess.serverURL, targetSess.creds, prog); err != nil {
+			if errors.Is(err, jellyfin.ErrUnauthorized) {
+				t.handleUnauthorized(ctx, targetSess)
+				return err
+			}
+			return err
+		}
+		return nil
+
+	case "stop":
+		var stoppedSess *session
+		t.mu.Lock()
+		cur := t.sessions[ev.User.ID]
+		if cur != nil && !cur.stopped && cur.itemID == ev.ItemID {
+			stoppedSess = cur
+			cur.stopped = true
+			if cur.graceTimer != nil {
+				cur.graceTimer.Stop()
+				cur.graceTimer = nil
+			}
+			closeHeartbeatLocked(cur)
+			if ev.DurationMs != nil && *ev.DurationMs > 0 {
+				cur.runTimeTicks = *ev.DurationMs * ticksPerMillisecond
+			}
+			if ev.PositionMs != nil && *ev.PositionMs >= 0 {
+				cur.lastPosTicks = clampTicks(*ev.PositionMs*ticksPerMillisecond, cur.runTimeTicks)
+				cur.lastProgress = now
+			}
+			cur.isPaused = true
+			delete(t.sessions, ev.User.ID)
+		}
+		t.mu.Unlock()
+
+		var posTicks int64
+		var playSessionID, mediaSourceID string
+		if stoppedSess != nil {
+			rep := t.snapshotReport(stoppedSess)
+			posTicks = rep.PositionTicks
+			playSessionID = rep.PlaySessionID
+			mediaSourceID = rep.MediaSourceID
+		} else if ev.PositionMs != nil && *ev.PositionMs >= 0 {
+			posTicks = *ev.PositionMs * ticksPerMillisecond
+			if ev.DurationMs != nil && *ev.DurationMs > 0 {
+				posTicks = clampTicks(posTicks, *ev.DurationMs*ticksPerMillisecond)
+			}
+		}
+
+		stopErr := t.jf.ReportPlaybackStopped(ctx, ev.Server.InternalURL, creds, jellyfin.PlaybackReport{
+			ItemID:        ev.ItemID,
+			MediaSourceID: mediaSourceID,
+			PlaySessionID: playSessionID,
+			PlayMethod:    "DirectStream",
+			CanSeek:       true,
+			PositionTicks: posTicks,
+			IsPaused:      true,
+		})
+		if errors.Is(stopErr, jellyfin.ErrUnauthorized) {
+			if t.onUnauthorized != nil {
+				t.onUnauthorized(ctx, ev.User.ID)
+			}
+			return stopErr
+		}
+		if stopErr != nil {
+			t.logger.Warn("report watch_state stop failed", "user_id", ev.User.ID, "item_id", ev.ItemID, "error", stopErr)
+		} else {
+			t.logger.Info("playback session stopped", "user_id", ev.User.ID, "item_id", ev.ItemID, "source", "watch_state", "position_ticks", posTicks)
+		}
+
+		if ev.Played {
+			if err := t.jf.MarkItemPlayed(ctx, ev.Server.InternalURL, creds, ev.ItemID); err != nil {
+				if errors.Is(err, jellyfin.ErrUnauthorized) && t.onUnauthorized != nil {
+					t.onUnauthorized(ctx, ev.User.ID)
+				}
+				return err
+			}
+		}
+		return stopErr
+
+	default:
+		return nil
+	}
+}
+
+func clampTicks(pos, maxTicks int64) int64 {
+	if pos < 0 {
+		return 0
+	}
+	if maxTicks > 0 && pos > maxTicks {
+		return maxTicks
+	}
+	return pos
 }
 
 // Handle represents a single active HTTP GET stream request attached to a user's session.
@@ -159,7 +426,7 @@ func (t *Tracker) BeginStream(target StreamTarget) *Handle {
 		UserID:      target.User.JellyfinUserID,
 		AccessToken: target.User.JellyfinAccessToken,
 		DeviceID:    target.User.JellyfinDeviceID,
-		DeviceName:  "Finrelay (" + target.User.DisplayName + ")",
+		DeviceName:  "FinRelay",
 	}
 
 	t.mu.Lock()
@@ -191,12 +458,14 @@ func (t *Tracker) BeginStream(target StreamTarget) *Handle {
 			userID:        target.User.ID,
 			displayName:   target.User.DisplayName,
 			serverURL:     target.Server.InternalURL,
+			deliveryMode:  string(target.User.DeliveryMode),
 			creds:         creds,
 			itemID:        target.ItemID,
 			mediaSourceID: target.MediaSourceID,
 			title:         target.ItemID,
 			startedAt:     now,
 			lastProgress:  now,
+			lastEventAt:   now,
 			pendingConns:  1,
 			heartbeatStop: make(chan struct{}),
 		}
@@ -345,6 +614,11 @@ func (t *Tracker) detach(sess *session) {
 		t.mu.Unlock()
 		return
 	}
+	// When AIOStreams watch_state is driving this session, do not kill it on proxy socket churn.
+	if sess.externallyDriven {
+		t.mu.Unlock()
+		return
+	}
 
 	grace := t.stopGraceFn()
 	if grace <= 0 {
@@ -438,6 +712,7 @@ func (t *Tracker) activateAndLoop(sess *session) {
 	}
 
 	report := t.snapshotReport(sess)
+	t.logger.Info("playback session started", "user_id", sess.userID, "item_id", sess.itemID, "media_source_id", sess.mediaSourceID)
 	if err := t.jf.ReportPlaybackStart(ctx, sess.serverURL, sess.creds, report); err != nil {
 		if errors.Is(err, jellyfin.ErrUnauthorized) {
 			t.handleUnauthorized(ctx, sess)
@@ -464,8 +739,20 @@ func (t *Tracker) activateAndLoop(sess *session) {
 		case <-timer.C:
 			t.mu.Lock()
 			stopped := sess.stopped
+			extIdleExpired := sess.externallyDriven && !sess.lastEventAt.IsZero() && t.nowFn().Sub(sess.lastEventAt) > externalSessionMaxIdle
+			if extIdleExpired && !stopped {
+				sess.stopped = true
+				closeHeartbeatLocked(sess)
+				if t.sessions[sess.userID] == sess {
+					delete(t.sessions, sess.userID)
+				}
+			}
 			t.mu.Unlock()
 			if stopped {
+				return
+			}
+			if extIdleExpired {
+				t.sendStop(ctx, sess)
 				return
 			}
 			prog := t.snapshotReport(sess)
@@ -510,7 +797,9 @@ func (t *Tracker) sendStop(ctx context.Context, sess *session) {
 			return
 		}
 		t.logger.Warn("report playback stopped failed", "user_id", sess.userID, "item_id", sess.itemID, "error", err)
+		return
 	}
+	t.logger.Info("playback session stopped", "user_id", sess.userID, "item_id", sess.itemID, "position_ticks", report.PositionTicks)
 }
 
 func (t *Tracker) snapshotReport(sess *session) jellyfin.PlaybackReport {
@@ -518,6 +807,10 @@ func (t *Tracker) snapshotReport(sess *session) jellyfin.PlaybackReport {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	pos := estimatedPositionLocked(sess, now)
+	paused := sess.activeConns == 0
+	if sess.externallyDriven {
+		paused = sess.isPaused
+	}
 	return jellyfin.PlaybackReport{
 		ItemID:        sess.itemID,
 		MediaSourceID: sess.mediaSourceID,
@@ -525,13 +818,17 @@ func (t *Tracker) snapshotReport(sess *session) jellyfin.PlaybackReport {
 		PlayMethod:    "DirectStream",
 		CanSeek:       true,
 		PositionTicks: pos,
-		IsPaused:      sess.activeConns == 0,
+		IsPaused:      paused,
 	}
 }
 
 func estimatedPositionLocked(sess *session, now time.Time) int64 {
 	pos := sess.lastPosTicks
-	if sess.activeConns > 0 && !sess.lastProgress.IsZero() && now.After(sess.lastProgress) {
+	advancing := sess.activeConns > 0
+	if sess.externallyDriven {
+		advancing = !sess.isPaused
+	}
+	if advancing && !sess.lastProgress.IsZero() && now.After(sess.lastProgress) {
 		pos += now.Sub(sess.lastProgress).Nanoseconds() / 100 // 1 tick = 100ns
 	}
 	if pos < 0 {
@@ -577,20 +874,32 @@ func (t *Tracker) ListActiveSessions() []ActiveSessionSnapshot {
 		if elapsed < 0 {
 			elapsed = 0
 		}
+		mode := sess.deliveryMode
+		if mode == "" {
+			mode = string(store.DeliveryModeProxied)
+		}
+		source := "proxy"
+		isPaused := sess.activeConns == 0
+		if sess.externallyDriven {
+			source = "watch_state"
+			isPaused = sess.isPaused
+		}
 		out = append(out, ActiveSessionSnapshot{
 			UserID:            sess.userID,
 			DisplayName:       sess.displayName,
 			ItemID:            sess.itemID,
 			Title:             sess.title,
 			MediaSourceID:     sess.mediaSourceID,
-			DeliveryMode:      string(store.DeliveryModeProxied),
+			DeliveryMode:      mode,
+			Source:            source,
 			PositionTicks:     pos,
 			RunTimeTicks:      sess.runTimeTicks,
 			ProgressPercent:   pct,
 			StartedAt:         sess.startedAt,
 			ElapsedSeconds:    elapsed,
 			ActiveConnections: sess.activeConns,
-			InGraceWindow:     sess.activeConns == 0 && !sess.stopGraceEnd.IsZero(),
+			InGraceWindow:     !sess.externallyDriven && sess.activeConns == 0 && !sess.stopGraceEnd.IsZero(),
+			IsPaused:          isPaused,
 		})
 	}
 

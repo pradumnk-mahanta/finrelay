@@ -21,6 +21,8 @@ const (
 	itemFieldsList     = "Overview,Genres,ProviderIds,ProductionYear,PremiereDate,CommunityRating,RunTimeTicks,ImageTags,BackdropImageTags,ParentLogoImageTag,ChildCount,MediaSources,SortName"
 	itemFieldsDetail   = "Overview,Genres,ProviderIds,ProductionYear,PremiereDate,CommunityRating,RunTimeTicks,People,ImageTags,BackdropImageTags,ParentLogoImageTag,MediaSources,Path,SeriesId,SeriesName,ParentIndexNumber,IndexNumber"
 	episodeFields      = "Overview,PremiereDate,ProductionYear,RunTimeTicks,ProviderIds,ImageTags,ParentIndexNumber,IndexNumber,SeriesId,SeriesName"
+	providerIndexPage  = 500
+	providerIndexMaxPg = 100
 )
 
 // Client communicates with upstream Jellyfin servers using strictly per-user credentials.
@@ -47,10 +49,10 @@ func NewClient(version string, httpClient *http.Client) *Client {
 // When accessToken is empty (e.g., during AuthenticateByName), Token is omitted.
 func BuildAuthHeader(version, deviceID, deviceName, accessToken string) string {
 	if deviceName == "" {
-		deviceName = "Finrelay"
+		deviceName = "FinRelay"
 	}
 	parts := []string{
-		fmt.Sprintf(`Client="Finrelay"`),
+		fmt.Sprintf(`Client="FinRelay"`),
 		fmt.Sprintf(`Device="%s"`, sanitizeHeaderValue(deviceName)),
 		fmt.Sprintf(`DeviceId="%s"`, sanitizeHeaderValue(deviceID)),
 		fmt.Sprintf(`Version="%s"`, sanitizeHeaderValue(version)),
@@ -320,8 +322,71 @@ func (c *Client) GetEpisodes(ctx context.Context, baseURL string, creds Creds, s
 	return resp.Items, nil
 }
 
+// GetProviderIDIndex scans items visible under the user's Jellyfin permissions using only
+// Fields=ProviderIds and returns a map of "<provider>:<lowercase-value>" -> Jellyfin item ID.
+// Stock Jellyfin ignores Emby's AnyProviderIdEquals filter on /Items, so this index provides
+// reliable IMDb/TMDb/TVDb resolution across all Jellyfin versions.
+func (c *Client) GetProviderIDIndex(ctx context.Context, baseURL string, creds Creds, itemType string) (map[string]string, error) {
+	if err := validateCreds(creds); err != nil {
+		return nil, err
+	}
+	userSeg, err := escapePathSegment(creds.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("invalid user id: %w", err)
+	}
+	if itemType == "" {
+		itemType = "Movie"
+	}
+
+	index := make(map[string]string)
+	startIndex := 0
+	for page := 0; page < providerIndexMaxPg; page++ {
+		params := url.Values{}
+		params.Set("Recursive", "true")
+		params.Set("IncludeItemTypes", itemType)
+		params.Set("Fields", "ProviderIds")
+		params.Set("StartIndex", strconv.Itoa(startIndex))
+		params.Set("Limit", strconv.Itoa(providerIndexPage))
+
+		endpoint, err := joinURL(baseURL, "/Users/"+userSeg+"/Items", params)
+		if err != nil {
+			return nil, err
+		}
+		var resp ItemsResponse
+		if err := c.doJSON(ctx, http.MethodGet, endpoint, c.userAuthHeader(creds), nil, "GetProviderIDIndex", &resp); err != nil {
+			return nil, err
+		}
+		for _, item := range resp.Items {
+			for _, provider := range []string{"imdb", "tmdb", "tvdb"} {
+				if val := strings.ToLower(item.ProviderID(provider)); val != "" {
+					key := provider + ":" + val
+					if _, exists := index[key]; !exists {
+						index[key] = item.ID
+					}
+				}
+			}
+		}
+
+		if len(resp.Items) == 0 {
+			break
+		}
+		startIndex += len(resp.Items)
+		if resp.TotalRecordCount > 0 {
+			if startIndex >= resp.TotalRecordCount {
+				break
+			}
+		} else if len(resp.Items) < providerIndexPage {
+			break
+		}
+	}
+
+	return index, nil
+}
+
 // FindItemByProviderID resolves an external ID (imdb, tmdb, tvdb) to a Jellyfin movie,
 // series, or specific episode, strictly verifying ProviderIds and Season/Episode numbers.
+// Tries AnyProviderIdEquals first (for compatible servers/plugins) and falls back to a
+// lightweight paginated Fields=ProviderIds scan because stock Jellyfin ignores that filter.
 func (c *Client) FindItemByProviderID(
 	ctx context.Context,
 	baseURL string,
@@ -331,7 +396,6 @@ func (c *Client) FindItemByProviderID(
 	itemType string,
 	season *int,
 	episode *int,
-	allowedLibraryIDs []string,
 ) (*Item, error) {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	value = strings.TrimSpace(value)
@@ -346,13 +410,12 @@ func (c *Client) FindItemByProviderID(
 		}
 	}
 
-	// Query prefixed format first (e.g. "imdb.tt0133093"), then bare value for older/varied Jellyfin versions.
+	// Fast path for servers/plugins that honor AnyProviderIdEquals.
 	queries := []string{provider + "." + value, value}
-	var matched *Item
+	var matchedID string
 	for _, anyID := range queries {
 		resp, err := c.GetItems(ctx, baseURL, creds, ItemsQuery{
 			IncludeItemTypes: []string{itemType},
-			ParentIDs:        allowedLibraryIDs,
 			AnyProviderID:    anyID,
 			Limit:            25,
 		})
@@ -362,20 +425,33 @@ func (c *Client) FindItemByProviderID(
 		for i := range resp.Items {
 			cand := resp.Items[i]
 			if strings.EqualFold(cand.ProviderID(provider), value) {
-				matched = &cand
+				matchedID = cand.ID
+				if season == nil || episode == nil {
+					return &cand, nil
+				}
 				break
 			}
 		}
-		if matched != nil {
+		if matchedID != "" {
 			break
 		}
 	}
-	if matched == nil {
-		return nil, ErrNotFound
+
+	// Fallback for stock Jellyfin (which ignores AnyProviderIdEquals and returns unfiltered items).
+	if matchedID == "" {
+		idx, err := c.GetProviderIDIndex(ctx, baseURL, creds, itemType)
+		if err != nil {
+			return nil, err
+		}
+		id, ok := idx[provider+":"+strings.ToLower(value)]
+		if !ok {
+			return nil, ErrNotFound
+		}
+		matchedID = id
 	}
 
 	if season != nil && episode != nil {
-		episodes, err := c.GetEpisodes(ctx, baseURL, creds, matched.ID, season)
+		episodes, err := c.GetEpisodes(ctx, baseURL, creds, matchedID, season)
 		if err != nil {
 			return nil, err
 		}
@@ -389,7 +465,7 @@ func (c *Client) FindItemByProviderID(
 		return nil, ErrNotFound
 	}
 
-	return matched, nil
+	return c.GetItem(ctx, baseURL, creds, matchedID)
 }
 
 // GetPlaybackInfo fetches all MediaSources and a PlaySessionId for an item without starting playback.
@@ -436,6 +512,35 @@ func (c *Client) ReportPlaybackProgress(ctx context.Context, baseURL string, cre
 // ReportPlaybackStopped notifies Jellyfin that playback has stopped.
 func (c *Client) ReportPlaybackStopped(ctx context.Context, baseURL string, creds Creds, report PlaybackReport) error {
 	return c.postPlaybackEvent(ctx, baseURL, creds, "/Sessions/Playing/Stopped", report, "ReportPlaybackStopped")
+}
+
+// MarkItemPlayed marks an item as watched for the given Jellyfin user.
+func (c *Client) MarkItemPlayed(ctx context.Context, baseURL string, creds Creds, itemID string) error {
+	return c.setItemPlayedState(ctx, baseURL, creds, itemID, http.MethodPost, "MarkItemPlayed")
+}
+
+// MarkItemUnplayed clears the watched mark on an item for the given Jellyfin user.
+func (c *Client) MarkItemUnplayed(ctx context.Context, baseURL string, creds Creds, itemID string) error {
+	return c.setItemPlayedState(ctx, baseURL, creds, itemID, http.MethodDelete, "MarkItemUnplayed")
+}
+
+func (c *Client) setItemPlayedState(ctx context.Context, baseURL string, creds Creds, itemID, method, op string) error {
+	if err := validateCreds(creds); err != nil {
+		return err
+	}
+	userSeg, err := escapePathSegment(creds.UserID)
+	if err != nil {
+		return fmt.Errorf("invalid user id: %w", err)
+	}
+	itemSeg, err := escapePathSegment(itemID)
+	if err != nil {
+		return fmt.Errorf("invalid item id: %w", err)
+	}
+	endpoint, err := joinURL(baseURL, "/Users/"+userSeg+"/PlayedItems/"+itemSeg, nil)
+	if err != nil {
+		return err
+	}
+	return c.doJSON(ctx, method, endpoint, c.userAuthHeader(creds), nil, op, nil)
 }
 
 func (c *Client) postPlaybackEvent(ctx context.Context, baseURL string, creds Creds, route string, report PlaybackReport, op string) error {

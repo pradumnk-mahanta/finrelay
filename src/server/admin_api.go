@@ -278,7 +278,6 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 		ShowCatalog               *bool              `json:"show_catalog"`
 		EnableSearch              *bool              `json:"enable_search"`
 		EnableSubtitles           *bool              `json:"enable_subtitles"`
-		AllowedLibraryIDs         []string           `json:"allowed_library_ids"`
 		StreamNamePrefix          string             `json:"stream_name_prefix"`
 		Enabled                   *bool              `json:"enabled"`
 	}
@@ -309,7 +308,7 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 		displayName = strings.TrimSpace(req.JellyfinUsername)
 	}
 
-	auth, err := a.jf.AuthenticateByName(ctx, srv.InternalURL, deviceID, "Finrelay ("+displayName+")", req.JellyfinUsername, req.JellyfinPassword)
+	auth, err := a.jf.AuthenticateByName(ctx, srv.InternalURL, deviceID, "FinRelay", req.JellyfinUsername, req.JellyfinPassword)
 	// Discard plaintext password immediately.
 	req.JellyfinPassword = ""
 	if err != nil {
@@ -356,7 +355,7 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 		ShowCatalog:               showCatalog,
 		EnableSearch:              enableSearch,
 		EnableSubtitles:           enableSubs,
-		AllowedLibraryIDs:         req.AllowedLibraryIDs,
+		AllowedLibraryIDs:         []string{},
 		StreamNamePrefix:          req.StreamNamePrefix,
 		Enabled:                   enabled,
 	})
@@ -380,7 +379,6 @@ func (a *adminApp) handleAPIUserUpdate(w http.ResponseWriter, r *http.Request) {
 		ShowCatalog               bool               `json:"show_catalog"`
 		EnableSearch              bool               `json:"enable_search"`
 		EnableSubtitles           bool               `json:"enable_subtitles"`
-		AllowedLibraryIDs         []string           `json:"allowed_library_ids"`
 		StreamNamePrefix          string             `json:"stream_name_prefix"`
 		Enabled                   bool               `json:"enabled"`
 	}
@@ -397,7 +395,7 @@ func (a *adminApp) handleAPIUserUpdate(w http.ResponseWriter, r *http.Request) {
 		ShowCatalog:               req.ShowCatalog,
 		EnableSearch:              req.EnableSearch,
 		EnableSubtitles:           req.EnableSubtitles,
-		AllowedLibraryIDs:         req.AllowedLibraryIDs,
+		AllowedLibraryIDs:         []string{},
 		StreamNamePrefix:          req.StreamNamePrefix,
 		Enabled:                   req.Enabled,
 	})
@@ -484,7 +482,7 @@ func (a *adminApp) handleAPIUserReauth(w http.ResponseWriter, r *http.Request) {
 		username = u.JellyfinUsername
 	}
 
-	auth, err := a.jf.AuthenticateByName(ctx, srv.InternalURL, u.JellyfinDeviceID, "Finrelay ("+u.DisplayName+")", username, req.JellyfinPassword)
+	auth, err := a.jf.AuthenticateByName(ctx, srv.InternalURL, u.JellyfinDeviceID, "FinRelay", username, req.JellyfinPassword)
 	req.JellyfinPassword = ""
 	if err != nil {
 		if errors.Is(err, jellyfin.ErrUnauthorized) {
@@ -502,51 +500,6 @@ func (a *adminApp) handleAPIUserReauth(w http.ResponseWriter, r *http.Request) {
 	a.res.InvalidateUser(id)
 	a.logger.Info("re-authenticated jellyfin user", "user_id", id)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "auth_status": string(store.AuthStatusActive)})
-}
-
-func (a *adminApp) handleAPIUserLibraries(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	u, err := a.st.GetUser(ctx, r.PathValue("id"))
-	if errors.Is(err, store.ErrNotFound) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "user not found"})
-		return
-	}
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load user"})
-		return
-	}
-	srv, err := a.st.GetServer(ctx, u.ServerID)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "jellyfin server unavailable"})
-		return
-	}
-
-	views, err := a.jf.GetUserViews(ctx, srv.InternalURL, credsForUser(u))
-	if errors.Is(err, jellyfin.ErrUnauthorized) {
-		_ = a.st.SetUserAuthStatus(ctx, u.ID, store.AuthStatusExpired)
-		a.res.InvalidateUser(u.ID)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "jellyfin authentication expired"})
-		return
-	}
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "failed to fetch jellyfin libraries"})
-		return
-	}
-
-	type libView struct {
-		ID             string `json:"id"`
-		Name           string `json:"name"`
-		CollectionType string `json:"collection_type"`
-	}
-	libs := make([]libView, 0, len(views))
-	for _, v := range views {
-		libs = append(libs, libView{
-			ID:             v.ID,
-			Name:           v.Name,
-			CollectionType: v.CollectionType,
-		})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"libraries": libs})
 }
 
 func (a *adminApp) handleAPIUserLookup(w http.ResponseWriter, r *http.Request) {

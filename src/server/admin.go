@@ -162,7 +162,6 @@ func NewAdminMux(deps AdminDeps) (http.Handler, error) {
 	mux.HandleFunc("DELETE /api/users/{id}", app.requireAuth(true, app.handleAPIUserDelete))
 	mux.HandleFunc("POST /api/users/{id}/rotate-token", app.requireAuth(true, app.handleAPIUserRotateToken))
 	mux.HandleFunc("POST /api/users/{id}/reauth", app.requireAuth(true, app.handleAPIUserReauth))
-	mux.HandleFunc("GET /api/users/{id}/libraries", app.requireAuth(true, app.handleAPIUserLibraries))
 	mux.HandleFunc("POST /api/users/{id}/lookup", app.requireAuth(true, app.handleAPIUserLookup))
 
 	mux.HandleFunc("GET /api/settings", app.requireAuth(true, app.handleAPISettingsGet))
@@ -405,7 +404,6 @@ type adminUserDTO struct {
 	ShowCatalog               bool             `json:"show_catalog"`
 	EnableSearch              bool             `json:"enable_search"`
 	EnableSubtitles           bool             `json:"enable_subtitles"`
-	AllowedLibraryIDs         []string         `json:"allowed_library_ids"`
 	StreamNamePrefix          string           `json:"stream_name_prefix,omitempty"`
 	Enabled                   bool             `json:"enabled"`
 	LastSeenAt                *time.Time       `json:"last_seen_at,omitempty"`
@@ -438,7 +436,6 @@ func (a *adminApp) toUserDTO(u store.User, srvName string, globalDeliveryBase st
 		ShowCatalog:               u.ShowCatalog,
 		EnableSearch:              u.EnableSearch,
 		EnableSubtitles:           u.EnableSubtitles,
-		AllowedLibraryIDs:         u.AllowedLibraryIDs,
 		StreamNamePrefix:          u.StreamNamePrefix,
 		Enabled:                   u.Enabled,
 		LastSeenAt:                u.LastSeenAt,
@@ -470,7 +467,7 @@ func credsForUser(u *store.User) jellyfin.Creds {
 		UserID:      u.JellyfinUserID,
 		AccessToken: u.JellyfinAccessToken,
 		DeviceID:    u.JellyfinDeviceID,
-		DeviceName:  "Finrelay (" + u.DisplayName + ")",
+		DeviceName:  "FinRelay",
 	}
 }
 

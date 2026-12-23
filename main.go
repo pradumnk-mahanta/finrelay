@@ -101,7 +101,7 @@ func run() error {
 	})
 	proxySvc := proxy.NewService(version, nil, tracker, onUnauthorized, logger)
 
-	deliverySrv := server.NewDeliveryServer(cfg, st, jfClient, idResolver, proxySvc, logger, version)
+	deliverySrv := server.NewDeliveryServer(cfg, st, jfClient, idResolver, tracker, proxySvc, logger, version)
 	adminSrv, err := server.NewAdminServer(server.AdminDeps{
 		Config:   cfg,
 		Store:    st,

@@ -1,6 +1,6 @@
 # AGENTS.md — Guidelines for AI Coding Agents
 
-This file defines rules, workflows, and guardrails for AI agents working in the **Finrelay** repository.
+This file defines rules, workflows, and guardrails for AI agents working in the **FinRelay** repository.
 
 ---
 

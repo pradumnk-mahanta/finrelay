@@ -300,7 +300,7 @@ func (s *Service) setAuthHeader(req *http.Request, user *store.User) {
 	auth := jellyfin.BuildAuthHeader(
 		s.version,
 		user.JellyfinDeviceID,
-		"Finrelay ("+user.DisplayName+")",
+		"FinRelay",
 		user.JellyfinAccessToken,
 	)
 	req.Header.Set("Authorization", auth)

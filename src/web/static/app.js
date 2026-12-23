@@ -126,9 +126,9 @@
         if (sessions.length === 0) {
           const tr = document.createElement("tr");
           const td = document.createElement("td");
-          td.colSpan = 5;
+          td.colSpan = 6;
           td.className = "muted center";
-          td.textContent = "No active proxied playback sessions.";
+          td.textContent = "No active playback sessions.";
           tr.appendChild(td);
           tbody.appendChild(tr);
           return;
@@ -137,14 +137,29 @@
           const tr = document.createElement("tr");
           tr.appendChild(cell(s.display_name || s.user_id));
           tr.appendChild(cell(s.title || s.item_id));
+          const modeTd = document.createElement("td");
+          const modeBadge = document.createElement("span");
+          modeBadge.className = s.delivery_mode === "proxied" ? "badge ok" : "badge info";
+          modeBadge.textContent = s.delivery_mode || "proxied";
+          modeTd.appendChild(modeBadge);
+          tr.appendChild(modeTd);
           tr.appendChild(cell(`${Number(s.progress_percent || 0).toFixed(1)}%`));
           tr.appendChild(cell(`${s.elapsed_seconds || 0}s`));
           const statusTd = document.createElement("td");
           const badge = document.createElement("span");
-          badge.className = s.in_grace_window ? "badge warn" : "badge ok";
-          badge.textContent = s.in_grace_window
-            ? "Grace Window"
-            : `Streaming (${s.active_connections || 0})`;
+          if (s.in_grace_window) {
+            badge.className = "badge warn";
+            badge.textContent = "Grace Window";
+          } else if (s.is_paused) {
+            badge.className = "badge warn";
+            badge.textContent = "Paused";
+          } else if (s.source === "watch_state") {
+            badge.className = "badge ok";
+            badge.textContent = "Playing";
+          } else {
+            badge.className = "badge ok";
+            badge.textContent = `Streaming (${s.active_connections || 0})`;
+          }
           statusTd.appendChild(badge);
           tr.appendChild(statusTd);
           tbody.appendChild(tr);

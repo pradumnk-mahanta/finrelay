@@ -1,29 +1,29 @@
-# PROJECT.md — Finrelay Project Guidelines
+# PROJECT.md — FinRelay Project Guidelines
 
-This document defines the architectural vision, core domain rules, security invariants, and engineering guidelines for **Finrelay**.
+This document defines the architectural vision, core domain rules, security invariants, and engineering guidelines for **FinRelay**.
 
 ---
 
 ## 1. Mission & Scope
 
-**Finrelay** is a self-hosted, multi-user bridge that exposes Jellyfin libraries as **Stremio addons**, designed first and foremost to run on the same Docker network as **AIOStreams** (and also work with direct Stremio clients).
+**FinRelay** is a self-hosted, multi-user bridge that exposes Jellyfin libraries as **Stremio addons**, designed first and foremost to run on the same Docker network as **AIOStreams** (and also work with direct Stremio clients).
 
 ### Core Goals
 1. **Per-User Identity & Playback Attribution**
-   - Every Stremio addon manifest belongs to a specific Finrelay user mapped to a specific Jellyfin user account.
+   - Every Stremio addon manifest belongs to a specific FinRelay user mapped to a specific Jellyfin user account.
    - Authentication to Jellyfin is strictly **per user** (via Jellyfin user authentication tokens — never a shared/admin Jellyfin API key).
    - Library visibility, parental controls, watched status, and playback sessions belong to each respective Jellyfin user.
 2. **Two Delivery Modes (Configurable Per User)**
    - **Proxied Mode:**
-     `AIOStreams / Client -> Finrelay (results, metadata, images, subtitles, video stream) -> Jellyfin`
-     All traffic — catalog, metadata, artwork, subtitles, and media bytes — flows through Finrelay. Jellyfin credentials never leave Finrelay, and Finrelay actively reports playback sessions back to Jellyfin.
+     `AIOStreams / Client -> FinRelay (results, metadata, images, subtitles, video stream) -> Jellyfin`
+     All traffic — catalog, metadata, artwork, subtitles, and media bytes — flows through FinRelay. Jellyfin credentials never leave FinRelay, and FinRelay actively reports playback sessions back to Jellyfin.
    - **Direct (Non-Proxied) Mode:**
-     `AIOStreams / Client -> Finrelay (catalog, metadata, stream & subtitle listings) -> Jellyfin`
+     `AIOStreams / Client -> FinRelay (catalog, metadata, stream & subtitle listings) -> Jellyfin`
      `AIOStreams / Client -> Jellyfin (video stream, subtitles, images)`
-     Finrelay handles discovery and ID resolution, while media and subtitle bytes are served directly from Jellyfin using that user's per-user token and device identity.
+     FinRelay handles discovery and ID resolution, while media and subtitle bytes are served directly from Jellyfin using that user's per-user token and device identity.
 3. **AIOStreams-First Networking & Marketplace Readiness**
    - Designed to sit on a shared Docker bridge network alongside AIOStreams (plain internal HTTP, no fragile local-IP wildcard HTTPS hacks).
-   - Supports separate **internal** and **public/external** base URLs so Finrelay works whether AIOStreams proxies streams internally or hands URLs directly to remote Stremio clients.
+   - Supports separate **internal** and **public/external** base URLs so FinRelay works whether AIOStreams proxies streams internally or hands URLs directly to remote Stremio clients.
    - Emits rich, deterministic stream metadata (resolution, video/audio codecs, HDR/DV, bitrate, audio/subtitle languages, file size, filename) using a stable `StreamParser`-friendly layout so AIOStreams filtering/sorting works immediately via Custom Addons and cleanly supports a future official **AIOStreams Marketplace Preset** (`finrelay.ts`).
 4. **Dual-Port Isolation (Delivery vs. Admin)**
    - **Delivery Port (default `7000`):** Serves only Stremio addon protocol endpoints, proxy endpoints, and `/health`. Safe to expose to AIOStreams or a reverse proxy.
@@ -52,14 +52,14 @@ This document defines the architectural vision, core domain rules, security inva
   - `GET /{token}/subtitles/{type}/{id}.json`
 - All Stremio endpoints must return proper CORS headers (`Access-Control-Allow-Origin: *`, `GET, HEAD, OPTIONS`).
 - Supported ID prefixes:
-  - `jf:` — native Jellyfin item IDs (from Finrelay catalogs)
+  - `jf:` — native Jellyfin item IDs (from FinRelay catalogs)
   - `tt` — IMDb IDs (`tt1234567`, `tt1234567:season:episode`)
   - `tmdb:` — TMDb IDs (`tmdb:12345`, `tmdb:12345:season:episode`)
   - `tvdb:` — TVDb IDs (`tvdb:12345:season:episode`)
 
 ### 2.2 Jellyfin Per-User Authentication
 - Authenticate each user against Jellyfin via `POST /Users/AuthenticateByName`.
-- Assign each Finrelay user mapping a **stable, unique `DeviceId`** (e.g., `finrelay-<user-uuid>`) and send a proper `Authorization: MediaBrowser Client="Finrelay", Device="...", DeviceId="...", Version="...", Token="..."` header on every upstream Jellyfin request.
+- Assign each FinRelay user mapping a **stable, unique `DeviceId`** (e.g., `finrelay-<user-uuid>`) and send a proper `Authorization: MediaBrowser Client="FinRelay", Device="...", DeviceId="...", Version="...", Token="..."` header on every upstream Jellyfin request.
 - Persist the Jellyfin `AccessToken` (and `UserId`) encrypted at rest. Do **not** store plaintext Jellyfin passwords. If a token is later revoked (HTTP `401`), mark the user's connection as needing re-authentication in the dashboard.
 
 ### 2.3 Playback Logging & Scrobbling Rules

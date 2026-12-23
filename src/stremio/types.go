@@ -6,10 +6,46 @@ type Manifest struct {
 	Version     string              `json:"version"`
 	Name        string              `json:"name"`
 	Description string              `json:"description"`
-	Resources   []string            `json:"resources"`
+	Resources   []any               `json:"resources"`
 	Types       []string            `json:"types"`
 	IDPrefixes  []string            `json:"idPrefixes"`
 	Catalogs    []CatalogDefinition `json:"catalogs"`
+	WatchState  *WatchStateManifest `json:"watchState,omitempty"`
+}
+
+// ManifestResource represents a resource object declaration in manifest.json (used for watch_state).
+type ManifestResource struct {
+	Name       string   `json:"name"`
+	Types      []string `json:"types"`
+	IDPrefixes []string `json:"idPrefixes"`
+}
+
+// WatchStateManifest advertises AIOStreams Watch State v2 push support.
+type WatchStateManifest struct {
+	Version int                     `json:"version"`
+	Push    *WatchStatePushManifest `json:"push,omitempty"`
+}
+
+// WatchStatePushManifest declares which transition events FinRelay receives from AIOStreams.
+type WatchStatePushManifest struct {
+	Events []string `json:"events"`
+	Bulk   bool     `json:"bulk,omitempty"`
+}
+
+// WatchStatePushEvent models the payload sent to POST /{token}/watch_state/push/{type}/{id}.json.
+type WatchStatePushEvent struct {
+	ID         string            `json:"id"`
+	Event      string            `json:"event"`
+	Scope      string            `json:"scope"`
+	At         int64             `json:"at"`
+	MetaID     string            `json:"metaId"`
+	VideoID    string            `json:"videoId"`
+	PositionMs *int64            `json:"positionMs"`
+	DurationMs *int64            `json:"durationMs"`
+	Played     bool              `json:"played"`
+	Season     *int              `json:"season"`
+	Episode    *int              `json:"episode"`
+	IDs        map[string]string `json:"ids"`
 }
 
 // CatalogDefinition defines a Stremio catalog row (or search-only entry).

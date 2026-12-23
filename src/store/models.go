@@ -16,7 +16,7 @@ var (
 	ErrConflict = errors.New("record conflict")
 )
 
-// DeliveryMode controls whether media bytes pass through Finrelay or straight from Jellyfin.
+// DeliveryMode controls whether media bytes pass through FinRelay or straight from Jellyfin.
 type DeliveryMode string
 
 const (
@@ -69,7 +69,7 @@ type JellyfinServer struct {
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
-// User maps a Finrelay manifest token to an individual Jellyfin user account.
+// User maps a FinRelay manifest token to an individual Jellyfin user account.
 // Sensitive token fields are excluded from JSON encoding and structured logs.
 type User struct {
 	ID                        string       `json:"id"`

@@ -14,6 +14,7 @@ import (
 	"github.com/pradumnk-mahanta/finrelay/src/config"
 	"github.com/pradumnk-mahanta/finrelay/src/crypto"
 	"github.com/pradumnk-mahanta/finrelay/src/jellyfin"
+	"github.com/pradumnk-mahanta/finrelay/src/playback"
 	"github.com/pradumnk-mahanta/finrelay/src/proxy"
 	"github.com/pradumnk-mahanta/finrelay/src/resolver"
 	"github.com/pradumnk-mahanta/finrelay/src/store"
@@ -21,17 +22,19 @@ import (
 )
 
 // NewDeliveryServer builds the isolated Delivery HTTP server serving only Stremio protocol
-// routes, zero-SSRF proxy routes, and /health. Admin UI/API handlers must never be registered here.
+// routes, AIOStreams watch_state push routes, zero-SSRF proxy routes, and /health.
+// Admin UI/API handlers must never be registered here.
 func NewDeliveryServer(
 	cfg *config.Config,
 	st *store.Store,
 	jf *jellyfin.Client,
 	res *resolver.Resolver,
+	tracker *playback.Tracker,
 	proxySvc *proxy.Service,
 	logger *slog.Logger,
 	version string,
 ) *http.Server {
-	mux := NewDeliveryMux(st, jf, res, proxySvc, logger, version)
+	mux := NewDeliveryMux(st, jf, res, tracker, proxySvc, logger, version)
 	return &http.Server{
 		Addr:              cfg.DeliveryAddr(),
 		Handler:           mux,
@@ -46,6 +49,7 @@ func NewDeliveryMux(
 	st *store.Store,
 	jf *jellyfin.Client,
 	res *resolver.Resolver,
+	tracker *playback.Tracker,
 	proxySvc *proxy.Service,
 	logger *slog.Logger,
 	version string,
@@ -84,6 +88,9 @@ func NewDeliveryMux(
 		},
 		onUnauthorized,
 	)
+	if tracker != nil {
+		stremioSvc.SetTracker(tracker)
+	}
 
 	withUser := func(handler func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -120,8 +127,8 @@ func NewDeliveryMux(
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", handleHealth(st, version))
 
-	mux.HandleFunc("GET /{token}/manifest.json", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, _ *store.JellyfinServer) {
-		stremioSvc.ServeManifest(w, user)
+	mux.HandleFunc("GET /{token}/manifest.json", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
+		stremioSvc.ServeManifest(w, user, srv)
 	}))
 
 	mux.HandleFunc("GET /{token}/catalog/{type}/{id}", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
@@ -167,6 +174,16 @@ func NewDeliveryMux(
 			return
 		}
 		stremioSvc.ServeSubtitles(w, r, user, srv, r.PathValue("type"), mediaID)
+	}))
+
+	// AIOStreams Watch State v2 push endpoint (works for both Direct and Proxied users).
+	mux.HandleFunc("POST /{token}/watch_state/push/{type}/{id}", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
+		mediaID, ok := stripJSONSuffix(r.PathValue("id"))
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+			return
+		}
+		stremioSvc.ServeWatchStatePush(w, r, user, srv, r.PathValue("type"), mediaID)
 	}))
 
 	// Zero-SSRF proxy routes (GET/HEAD handled automatically by Go's ServeMux for "GET").
@@ -226,7 +243,7 @@ func handleHealth(st *store.Store, version string) http.HandlerFunc {
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Range, If-Range, If-None-Match, If-Modified-Since")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

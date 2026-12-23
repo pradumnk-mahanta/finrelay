@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	DefaultCacheTTL = 5 * time.Minute
-	maxCacheEntries = 4096
+	DefaultCacheTTL    = 5 * time.Minute
+	indexRefreshGrace  = 30 * time.Second
+	maxCacheEntries    = 4096
 )
 
 var (
@@ -158,14 +159,28 @@ type cacheEntry struct {
 	expiresAt time.Time
 }
 
-// Resolver maps Stremio IDs to Jellyfin item IDs with a per-user short-TTL cache.
+type indexCacheKey struct {
+	userID   string
+	serverID string
+	itemType string
+}
+
+type indexCacheEntry struct {
+	ids       map[string]string
+	builtAt   time.Time
+	expiresAt time.Time
+}
+
+// Resolver maps Stremio IDs to Jellyfin item IDs with a per-user short-TTL cache
+// and per-user ProviderIds index (since stock Jellyfin ignores AnyProviderIdEquals).
 type Resolver struct {
 	jf  *jellyfin.Client
 	ttl time.Duration
 	now func() time.Time
 
-	mu    sync.RWMutex
-	cache map[cacheKey]cacheEntry
+	mu      sync.RWMutex
+	cache   map[cacheKey]cacheEntry
+	indexes map[indexCacheKey]indexCacheEntry
 }
 
 // New constructs a Resolver backed by the given Jellyfin client and cache TTL.
@@ -174,15 +189,16 @@ func New(jf *jellyfin.Client, ttl time.Duration) *Resolver {
 		ttl = DefaultCacheTTL
 	}
 	return &Resolver{
-		jf:    jf,
-		ttl:   ttl,
-		now:   time.Now,
-		cache: make(map[cacheKey]cacheEntry),
+		jf:      jf,
+		ttl:     ttl,
+		now:     time.Now,
+		cache:   make(map[cacheKey]cacheEntry),
+		indexes: make(map[indexCacheKey]indexCacheEntry),
 	}
 }
 
-// Resolve resolves a Stremio media ID into a Jellyfin item ID scoped strictly to the given user.
-// mediaType should be "movie" or "series".
+// Resolve resolves a Stremio media ID into a Jellyfin item ID scoped strictly to the given user's
+// Jellyfin server permissions. mediaType should be "movie" or "series".
 func (r *Resolver) Resolve(ctx context.Context, user *store.User, srv *store.JellyfinServer, mediaType, rawID string) (string, ParsedID, error) {
 	parsed, err := ParseID(rawID)
 	if err != nil {
@@ -211,37 +227,101 @@ func (r *Resolver) Resolve(ctx context.Context, user *store.User, srv *store.Jel
 		UserID:      user.JellyfinUserID,
 		AccessToken: user.JellyfinAccessToken,
 		DeviceID:    user.JellyfinDeviceID,
-		DeviceName:  "Finrelay (" + user.DisplayName + ")",
+		DeviceName:  "FinRelay",
 	}
-	item, err := r.jf.FindItemByProviderID(
-		ctx,
-		srv.InternalURL,
-		creds,
-		string(parsed.Kind),
-		parsed.BaseID,
-		jfType,
-		parsed.Season,
-		parsed.Episode,
-		user.AllowedLibraryIDs,
-	)
+
+	lookupKey := string(parsed.Kind) + ":" + strings.ToLower(parsed.BaseID)
+	baseItemID, err := r.lookupBaseItemID(ctx, srv.InternalURL, creds, user.ID, srv.ID, jfType, lookupKey)
 	if err != nil {
-		if errors.Is(err, jellyfin.ErrNotFound) {
-			return "", parsed, ErrNotFound
-		}
 		return "", parsed, err
 	}
 
-	r.setCached(key, item.ID)
-	return item.ID, parsed, nil
+	resolvedID := baseItemID
+	if parsed.Season != nil && parsed.Episode != nil {
+		episodes, err := r.jf.GetEpisodes(ctx, srv.InternalURL, creds, baseItemID, parsed.Season)
+		if err != nil {
+			if errors.Is(err, jellyfin.ErrNotFound) {
+				return "", parsed, ErrNotFound
+			}
+			return "", parsed, err
+		}
+		found := false
+		for _, ep := range episodes {
+			if ep.ParentIndexNumber != nil && *ep.ParentIndexNumber == *parsed.Season &&
+				ep.IndexNumber != nil && *ep.IndexNumber == *parsed.Episode {
+				resolvedID = ep.ID
+				found = true
+				break
+			}
+		}
+		if !found {
+			return "", parsed, ErrNotFound
+		}
+	}
+
+	r.setCached(key, resolvedID)
+	return resolvedID, parsed, nil
 }
 
-// InvalidateUser removes all cached ID resolutions belonging to userID.
+func (r *Resolver) lookupBaseItemID(
+	ctx context.Context,
+	baseURL string,
+	creds jellyfin.Creds,
+	userID, serverID, jfType, lookupKey string,
+) (string, error) {
+	idxKey := indexCacheKey{userID: userID, serverID: serverID, itemType: jfType}
+	now := r.now()
+
+	r.mu.RLock()
+	entry, hasIdx := r.indexes[idxKey]
+	r.mu.RUnlock()
+
+	if hasIdx && now.Before(entry.expiresAt) {
+		if id, ok := entry.ids[lookupKey]; ok {
+			return id, nil
+		}
+		// Avoid hammering Jellyfin for nonexistent IDs while still picking up newly added media quickly.
+		if now.Sub(entry.builtAt) < indexRefreshGrace {
+			return "", ErrNotFound
+		}
+	}
+
+	ids, err := r.jf.GetProviderIDIndex(ctx, baseURL, creds, jfType)
+	if err != nil {
+		if errors.Is(err, jellyfin.ErrNotFound) {
+			return "", ErrNotFound
+		}
+		return "", err
+	}
+
+	now = r.now()
+	r.mu.Lock()
+	r.indexes[idxKey] = indexCacheEntry{
+		ids:       ids,
+		builtAt:   now,
+		expiresAt: now.Add(r.ttl),
+	}
+	r.mu.Unlock()
+
+	id, ok := ids[lookupKey]
+	if !ok {
+		return "", ErrNotFound
+	}
+	return id, nil
+}
+
+// InvalidateUser removes all cached ID resolutions and provider indexes belonging to userID.
 func (r *Resolver) InvalidateUser(userID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for k := range r.cache {
 		if k.userID == userID {
 			delete(r.cache, k)
+		}
+	}
+	for k := range r.indexes {
+		if k.userID == userID {
+			delete(r.indexes, k)
 		}
 	}
 }

@@ -75,7 +75,8 @@ func TestResolverCachingIsolationAndExpiry(t *testing.T) {
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Query().Get("ParentId") == "lib-bob" {
+		// Simulate stock Jellyfin user permissions: Bob cannot see Alice's movie.
+		if r.URL.Path == "/Users/u-bob/Items" {
 			_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{Items: []jellyfin.Item{}})
 			return
 		}
@@ -84,7 +85,11 @@ func TestResolverCachingIsolationAndExpiry(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{
-			Items: []jellyfin.Item{{ID: "jf-matrix", Name: "The Matrix", ProviderIDs: map[string]string{"Imdb": "tt0133093"}}},
+			TotalRecordCount: 2,
+			Items: []jellyfin.Item{
+				{ID: "jf-other", Name: "Other", ProviderIDs: map[string]string{"Imdb": "tt0000001"}},
+				{ID: "jf-matrix", Name: "The Matrix", ProviderIDs: map[string]string{"Imdb": "tt0133093", "Tmdb": "603"}},
+			},
 		})
 	}))
 	defer mock.Close()
@@ -93,19 +98,17 @@ func TestResolverCachingIsolationAndExpiry(t *testing.T) {
 	alice := &store.User{
 		ID: "alice", ServerID: "srv-1", DisplayName: "Alice",
 		JellyfinUserID: "u-alice", JellyfinAccessToken: "tok-a", JellyfinDeviceID: "dev-a",
-		AllowedLibraryIDs: []string{"lib-alice"},
 	}
 	bob := &store.User{
 		ID: "bob", ServerID: "srv-1", DisplayName: "Bob",
 		JellyfinUserID: "u-bob", JellyfinAccessToken: "tok-b", JellyfinDeviceID: "dev-b",
-		AllowedLibraryIDs: []string{"lib-bob"},
 	}
 
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	res := New(jellyfin.NewClient("test", mock.Client()), 5*time.Minute)
 	res.now = func() time.Time { return now }
 
-	// First resolve hits Jellyfin; second resolve hits cache.
+	// First resolve builds Alice's ProviderIds index; second lookup (and TMDb alias!) hits memory.
 	id, _, err := res.Resolve(ctx, alice, srv, "movie", "tt0133093")
 	if err != nil || id != "jf-matrix" {
 		t.Fatalf("alice resolve #1 = (%q, %v)", id, err)
@@ -113,17 +116,22 @@ func TestResolverCachingIsolationAndExpiry(t *testing.T) {
 	if hits.Load() != 1 {
 		t.Fatalf("hits = %d, want 1", hits.Load())
 	}
-	id2, _, err := res.Resolve(ctx, alice, srv, "movie", "tt0133093")
+	id2, _, err := res.Resolve(ctx, alice, srv, "movie", "tmdb:603")
 	if err != nil || id2 != "jf-matrix" || hits.Load() != 1 {
-		t.Fatalf("expected cache hit for alice, got (%q, %v, hits=%d)", id2, err, hits.Load())
+		t.Fatalf("expected index hit for alice tmdb:603, got (%q, %v, hits=%d)", id2, err, hits.Load())
 	}
 
-	// Bob must NOT receive Alice's cached resolution.
+	// Nonexistent lookup within refresh grace does not re-scan Jellyfin.
+	if _, _, err := res.Resolve(ctx, alice, srv, "movie", "tt9999999"); !errors.Is(err, ErrNotFound) || hits.Load() != 1 {
+		t.Fatalf("expected negative index hit without re-scan, got (err=%v, hits=%d)", err, hits.Load())
+	}
+
+	// Bob must NOT receive Alice's cached resolution or index.
 	if _, _, err := res.Resolve(ctx, bob, srv, "movie", "tt0133093"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("bob resolve err = %v, want ErrNotFound", err)
 	}
 
-	// Advancing past TTL triggers re-lookup.
+	// Advancing past TTL triggers index refresh.
 	now = now.Add(6 * time.Minute)
 	before := hits.Load()
 	if _, _, err := res.Resolve(ctx, alice, srv, "movie", "tt0133093"); err != nil {
@@ -133,7 +141,7 @@ func TestResolverCachingIsolationAndExpiry(t *testing.T) {
 		t.Fatalf("expected cache miss after TTL expiry")
 	}
 
-	// InvalidateUser forces immediate re-lookup.
+	// InvalidateUser clears both resolved entries and provider index.
 	before = hits.Load()
 	res.InvalidateUser(alice.ID)
 	if _, _, err := res.Resolve(ctx, alice, srv, "movie", "tt0133093"); err != nil {

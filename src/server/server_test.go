@@ -36,7 +36,7 @@ func TestDualPortIsolation(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	cfg := &config.Config{DeliveryPort: 7000, AdminPort: 7001}
 
-	deliveryMux := NewDeliveryMux(st, nil, nil, nil, logger, "0.1.0-test")
+	deliveryMux := NewDeliveryMux(st, nil, nil, nil, nil, logger, "0.1.0-test")
 	adminMux, err := NewAdminMux(AdminDeps{
 		Config:  cfg,
 		Store:   st,
@@ -102,7 +102,7 @@ func TestDualPortIsolation(t *testing.T) {
 	}
 
 	// Delivery routes must not be reachable on the admin server.
-	for _, path := range []string{"/health", "/sometoken/manifest.json", "/sometoken/proxy/stream/item1/ms1", "/sometoken/proxy/image/item1/Primary"} {
+	for _, path := range []string{"/health", "/sometoken/manifest.json", "/sometoken/proxy/stream/item1/ms1", "/sometoken/proxy/image/item1/Primary", "/sometoken/watch_state/push/movie/tt0133093.json"} {
 		rec = httptest.NewRecorder()
 		adminMux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusNotFound {

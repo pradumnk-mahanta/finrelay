@@ -50,24 +50,22 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/Items"):
-			parent := r.URL.Query().Get("ParentId")
-			pid := r.URL.Query().Get("AnyProviderIdEquals")
 			search := r.URL.Query().Get("SearchTerm")
+			includeType := r.URL.Query().Get("IncludeItemTypes")
+			isAlice := strings.Contains(r.URL.Path, "/u-alice/")
 			switch {
-			case pid == "imdb.tt0133093" || pid == "tmdb.603":
-				_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{
-					Items: []jellyfin.Item{{ID: "jf-matrix", Name: "The Matrix", ProviderIDs: map[string]string{"Imdb": "tt0133093", "Tmdb": "603"}}},
-				})
-			case pid == "tvdb.81189" || pid == "imdb.tt0903747":
-				_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{
-					Items: []jellyfin.Item{{ID: "jf-bb", Name: "Breaking Bad", ProviderIDs: map[string]string{"Tvdb": "81189", "Imdb": "tt0903747"}}},
-				})
-			case parent == "lib-movies" && search == "Jack & Jill":
+			case isAlice && search == "Jack & Jill":
 				_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{
 					Items: []jellyfin.Item{{ID: "jf-jj", Name: "Jack & Jill", ProductionYear: 2011}},
 				})
-			case parent == "lib-movies":
+			case includeType == "Series":
 				_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{
+					TotalRecordCount: 1,
+					Items:            []jellyfin.Item{{ID: "jf-bb", Name: "Breaking Bad", ProviderIDs: map[string]string{"Tvdb": "81189", "Imdb": "tt0903747"}}},
+				})
+			case isAlice:
+				_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{
+					TotalRecordCount: 1,
 					Items: []jellyfin.Item{{
 						ID:                "jf-matrix",
 						Name:              "The Matrix",
@@ -75,16 +73,20 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 						Overview:          "Simulation thriller",
 						Genres:            []string{"Sci-Fi"},
 						CommunityRating:   8.7,
+						ProviderIDs:       map[string]string{"Imdb": "tt0133093", "Tmdb": "603"},
 						ImageTags:         map[string]string{"Primary": "img-tag-1"},
 						BackdropImageTags: []string{"bd-tag-1"},
 					}},
 				})
-			case parent == "lib-kids":
-				_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{
-					Items: []jellyfin.Item{{ID: "jf-toy", Name: "Toy Story", ProductionYear: 1995, ImageTags: map[string]string{"Primary": "toy-tag"}}},
-				})
 			default:
-				_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{Items: []jellyfin.Item{}})
+				_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{
+					TotalRecordCount: 1,
+					Items: []jellyfin.Item{{
+						ID: "jf-toy", Name: "Toy Story", ProductionYear: 1995,
+						ProviderIDs: map[string]string{"Imdb": "tt0114709"},
+						ImageTags:   map[string]string{"Primary": "toy-tag"},
+					}},
+				})
 			}
 		case r.Method == http.MethodGet && r.URL.Path == "/Users/u-alice/Items/jf-matrix":
 			_ = json.NewEncoder(w).Encode(jellyfin.Item{
@@ -169,9 +171,9 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 
 	jfClient := jellyfin.NewClient("0.1.0-test", mockJF.Client())
 	res := resolver.New(jfClient, resolver.DefaultCacheTTL)
-	mux := NewDeliveryMux(st, jfClient, res, nil, logger, "0.1.0-test")
+	mux := NewDeliveryMux(st, jfClient, res, nil, nil, logger, "0.1.0-test")
 
-	// 1. Dynamic manifests differ per user.
+	// 1. Dynamic manifests use only the Jellyfin server name as addon name.
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/manifest.json", nil))
 	if rec.Code != http.StatusOK {
@@ -181,7 +183,7 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &aliceManifest); err != nil {
 		t.Fatalf("decode alice manifest: %v", err)
 	}
-	if aliceManifest.Name != "Finrelay (Alice)" || aliceManifest.Catalogs[0].Extra[0].IsRequired {
+	if aliceManifest.Name != "Home" || aliceManifest.Catalogs[0].Extra[0].IsRequired {
 		t.Fatalf("unexpected alice manifest: %+v", aliceManifest)
 	}
 
@@ -189,11 +191,14 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+bob.ManifestToken+"/manifest.json", nil))
 	var bobManifest stremio.Manifest
 	_ = json.Unmarshal(rec.Body.Bytes(), &bobManifest)
-	if bobManifest.ID == aliceManifest.ID || !bobManifest.Catalogs[0].Extra[0].IsRequired {
-		t.Fatalf("bob manifest should be distinct with search isRequired=true: %+v", bobManifest)
+	if bobManifest.Name != "Home" || bobManifest.ID == aliceManifest.ID || !bobManifest.Catalogs[0].Extra[0].IsRequired {
+		t.Fatalf("bob manifest should use server name and be distinct with search isRequired=true: %+v", bobManifest)
 	}
-	for _, rName := range bobManifest.Resources {
-		if rName == "subtitles" {
+	if aliceManifest.WatchState == nil || aliceManifest.WatchState.Version != 2 || aliceManifest.WatchState.Push == nil {
+		t.Fatalf("expected watchState v2 push declared on manifest: %+v", aliceManifest)
+	}
+	for _, rEntry := range bobManifest.Resources {
+		if str, ok := rEntry.(string); ok && str == "subtitles" {
 			t.Fatalf("bob manifest should omit subtitles resource")
 		}
 	}

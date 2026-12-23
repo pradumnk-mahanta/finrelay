@@ -1,22 +1,22 @@
-# Finrelay
+# FinRelay
 
-**Finrelay** is a self-hosted, multi-user bridge that turns your **Jellyfin** server into per-user **Stremio** addons — built to sit cleanly alongside **AIOStreams** on the same Docker network (or connect directly to Stremio).
+**FinRelay** is a self-hosted, multi-user bridge that turns your **Jellyfin** server into per-user **Stremio** addons — built to sit cleanly alongside **AIOStreams** on the same Docker network (or connect directly to Stremio).
 
-Instead of sharing a single global Jellyfin API key across everyone, Finrelay authenticates **each user individually** with their own Jellyfin account and gives them their own Stremio manifest URL. That means everyone sees *their* libraries, respects *their* Jellyfin permissions, and logs watch history and playback activity to *their own* Jellyfin profile.
+Instead of sharing a single global Jellyfin API key across everyone, FinRelay authenticates **each user individually** with their own Jellyfin account and gives them their own Stremio manifest URL. That means everyone sees *their* libraries, respects *their* Jellyfin permissions, and logs watch history and playback activity to *their own* Jellyfin profile.
 
-> **Project Status:** **v1 core (Phases 0–5)** is implemented — per-user Jellyfin auth, dynamic Stremio endpoints (`manifest`, `catalog`, `meta`, `stream`, `subtitles`), zero-SSRF video/subtitle/image proxies, Range-coalesced playback session tracking, the isolated Admin Dashboard (setup/login, CSRF, rate limiting, servers, users, token rotation, library scoping, lookup tester, live sessions, global settings), and multi-arch Docker/GHCR setup are in place. See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for the full design and Phase 6 roadmap.
+> **Project Status:** **v1 core (Phases 0–5)** is implemented — per-user Jellyfin auth, dynamic Stremio endpoints (`manifest`, `catalog`, `meta`, `stream`, `subtitles`), per-user `ProviderIds` indexing (for reliable IMDb/TMDb/TVDb resolution on stock Jellyfin), zero-SSRF video/subtitle/image proxies, Range-coalesced playback session tracking, the isolated Admin Dashboard (setup/login, CSRF, rate limiting, servers, users, token rotation, lookup tester, live sessions, global settings), and multi-arch Docker/GHCR setup are in place. Library visibility comes directly from each user's Jellyfin permissions, and the addon manifest name uses the Jellyfin server name. See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for the full design and Phase 6 roadmap.
 
 ---
 
-## Why Finrelay?
+## Why FinRelay?
 
-Most existing Jellyfin-to-Stremio bridges are built for a single user using a shared admin API key and rely on LAN HTTPS workarounds. Finrelay is designed from scratch for multi-user self-hosted setups — especially setups powered by **AIOStreams**:
+Most existing Jellyfin-to-Stremio bridges are built for a single user using a shared admin API key and rely on LAN HTTPS workarounds. FinRelay is designed from scratch for multi-user self-hosted setups — especially setups powered by **AIOStreams**:
 
-- **Per-User Jellyfin Authentication:** Each user authenticates with their own Jellyfin account (no shared admin API key, and Finrelay never stores plaintext Jellyfin passwords).
+- **Per-User Jellyfin Authentication:** Each user authenticates with their own Jellyfin account (no shared admin API key, and FinRelay never stores plaintext Jellyfin passwords).
 - **User-Level Manifests:** Every user gets a dedicated, rotatable Stremio manifest URL (`/{token}/manifest.json`) with independent settings, library access, and playback attribution.
 - **Two Delivery Modes (Per User):**
-  - **Proxied Mode:** All discovery, metadata, artwork, subtitles, and video streams flow through Finrelay. Jellyfin credentials stay completely private, and Finrelay reports live playback sessions (`Playing`, `Progress`, `Stopped`) to the right Jellyfin user.
-  - **Direct (Non-Proxied) Mode:** Finrelay handles catalog, search, and stream/subtitle lookup, while AIOStreams or Stremio pulls video and subtitles straight from Jellyfin using that user's credentials.
+  - **Proxied Mode:** All discovery, metadata, artwork, subtitles, and video streams flow through FinRelay. Jellyfin credentials stay completely private, and FinRelay reports live playback sessions (`Playing`, `Progress`, `Stopped`) to the right Jellyfin user.
+  - **Direct (Non-Proxied) Mode:** FinRelay handles catalog, search, and stream/subtitle lookup, while AIOStreams or Stremio pulls video and subtitles straight from Jellyfin using that user's credentials.
 - **AIOStreams-Friendly by Design:**
   - Built to run on the same Docker network as AIOStreams (simple internal HTTP — no hacky host-network SSL tricks).
   - Emits all available Jellyfin media versions (e.g., 4K + 1080p) with rich technical metadata (resolution, HDR/DV, codecs, audio channels, file size, filename) so AIOStreams filters, sorters, and formatters work out of the box.
@@ -31,19 +31,19 @@ Most existing Jellyfin-to-Stremio bridges are built for a single user using a sh
 ## How Traffic Flows
 
 ### Proxied Mode
-All results, metadata, artwork, subtitles, and video streams go through Finrelay:
+All results, metadata, artwork, subtitles, and video streams go through FinRelay:
 
 ```text
-AIOStreams / Stremio ──(results, meta, images, subs, video)──► Finrelay (:7000) ──► Jellyfin
+AIOStreams / Stremio ──(results, meta, images, subs, video)──► FinRelay (:7000) ──► Jellyfin
                                                                       │
                                              (per-user playback logs) └───────────► Jellyfin
 ```
 
 ### Direct (Non-Proxied) Mode
-Finrelay handles discovery/results, while media and subtitles stream directly from Jellyfin:
+FinRelay handles discovery/results, while media and subtitles stream directly from Jellyfin:
 
 ```text
-AIOStreams / Stremio ──(results, meta, stream/sub lists)──► Finrelay (:7000) ──► Jellyfin
+AIOStreams / Stremio ──(results, meta, stream/sub lists)──► FinRelay (:7000) ──► Jellyfin
 AIOStreams / Stremio ──(video stream, subtitles, images)───────────────────────► Jellyfin
 ```
 
@@ -51,7 +51,7 @@ AIOStreams / Stremio ──(video stream, subtitles, images)──────�
 User configuration and credentials live on a separate port so the delivery surface stays minimal:
 
 ```text
-Admin Browser ──► Finrelay Dashboard (:7001) ──► SQLite (encrypted tokens) & Jellyfin Auth
+Admin Browser ──► FinRelay Dashboard (:7001) ──► SQLite (encrypted tokens) & Jellyfin Auth
 ```
 
 ---
@@ -108,14 +108,14 @@ curl http://localhost:7000/health
 6. Copy the user's **Internal / AIOStreams Manifest URL** (`http://finrelay:7000/{token}/manifest.json`) and add it under **Custom Addons** in AIOStreams. Use **Configure & Test → Lookup Tester** to inspect the exact Stremio stream/subtitle JSON.
 
 ### Reverse Proxy & Public URLs
-- If Stremio clients reach Finrelay directly through Caddy, Traefik, or Nginx, forward `X-Forwarded-Proto` and `X-Forwarded-Host` (or explicitly set **Default Public Delivery Base URL** in **Settings** / per-user overrides).
+- If Stremio clients reach FinRelay directly through Caddy, Traefik, or Nginx, forward `X-Forwarded-Proto` and `X-Forwarded-Host` (or explicitly set **Default Public Delivery Base URL** in **Settings** / per-user overrides).
 - Ensure your reverse proxy routes only port `7000` publicly and leaves buffering disabled on `/proxy/stream/` paths so seeking and `Range` streaming stay instantaneous.
 
 ### Troubleshooting
-- **Playback not showing in Jellyfin "Now Playing":** Confirm the user's Delivery Mode is **Proxied** (in Direct Mode, bytes bypass Finrelay so progress heartbeats cannot be observed). Proxied playback activates after 256 KiB transferred or 2 seconds of open streaming — tiny `HEAD` / metadata probes are intentionally ignored.
+- **Playback not showing in Jellyfin "Now Playing":** Use either **Proxied** mode (byte-stream tracking, activates after 256 KiB or 2s) or enable **Watch State** on the FinRelay addon inside AIOStreams (works in both **Direct** and **Proxied** modes via `watch_state` v2 push events when `WATCH_STATE_REPORT_ENABLED` is enabled in AIOStreams). Note that plain Stremio clients outside AIOStreams' reporting path only trigger tracking in **Proxied** mode.
 - **`401` / "Re-auth Required" badge:** Jellyfin revoked that user's token or device. Open **Users → Configure & Test → Re-authenticate Jellyfin** to issue a fresh token.
 - **Permission denied on `./data` bind mount:** The container runs as non-root UID/GID `10001`. Either use a named Docker volume (`finrelay_data:/data`) or run `chown -R 10001:10001 ./data`.
-- **Docker shutdown stops before Jellyfin marks Stopped:** Keep `stop_grace_period: 20s` in Compose so Finrelay's 15s shutdown hook can flush active `Stopped` reports.
+- **Docker shutdown stops before Jellyfin marks Stopped:** Keep `stop_grace_period: 20s` in Compose so FinRelay's 15s shutdown hook can flush active `Stopped` reports.
 
 ---
 
@@ -129,7 +129,7 @@ curl http://localhost:7000/health
 
 ## Inspiration & Acknowledgments
 
-Finrelay draws initial inspiration from community projects like `stremio-jellyfin-bridge` (particularly around Jellyfin image header quirks, strict IMDb/episode matching, and subtitle language handling), while being architected from the ground up for multi-user authentication, AIOStreams integration, SSRF-safe proxying, playback session tracking, and a dedicated management dashboard.
+FinRelay draws initial inspiration from community projects like `stremio-jellyfin-bridge` (particularly around Jellyfin image header quirks, strict IMDb/episode matching, and subtitle language handling), while being architected from the ground up for multi-user authentication, AIOStreams integration, SSRF-safe proxying, playback session tracking, and a dedicated management dashboard.
 
 ---
 
@@ -141,5 +141,5 @@ This project is designed, documented, and developed with the assistance of AI co
 
 ## License
 
-Finrelay is licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](./LICENSE) for details.
+FinRelay is licensed under the **GNU General Public License v3.0 (GPL-3.0)**. See [LICENSE](./LICENSE) for details.
 

@@ -12,7 +12,7 @@ import (
 	"github.com/pradumnk-mahanta/finrelay/src/crypto"
 )
 
-// CreateUserInput contains fields needed to register a Finrelay user mapped to a Jellyfin account.
+// CreateUserInput contains fields needed to register a FinRelay user mapped to a Jellyfin account.
 type CreateUserInput struct {
 	ServerID                  string
 	DisplayName               string

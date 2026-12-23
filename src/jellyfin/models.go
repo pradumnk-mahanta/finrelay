@@ -24,7 +24,7 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("jellyfin %s failed with HTTP %d", e.Operation, e.StatusCode)
 }
 
-// Creds carries the per-user Jellyfin authentication context for a single Finrelay user.
+// Creds carries the per-user Jellyfin authentication context for a single FinRelay user.
 // Never use a shared/global Jellyfin API key here.
 type Creds struct {
 	UserID      string

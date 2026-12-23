@@ -37,12 +37,10 @@ type pageData struct {
 	Servers []store.JellyfinServer
 
 	// Users
-	Users           []adminUserDTO
-	EditUser        *adminUserDTO
-	SelectedLibMap  map[string]bool
-	AvailableLibs   []jellyfin.Item
-	DefaultMode     store.DeliveryMode
-	GlobalBaseURL   string
+	Users         []adminUserDTO
+	EditUser      *adminUserDTO
+	DefaultMode   store.DeliveryMode
+	GlobalBaseURL string
 
 	// Settings
 	Settings store.AppSettings
@@ -337,7 +335,7 @@ func (a *adminApp) handleUserFormCreate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	auth, err := a.jf.AuthenticateByName(ctx, srv.InternalURL, "finrelay-auth-"+deviceID, "Finrelay ("+displayName+")", jfUser, jfPass)
+	auth, err := a.jf.AuthenticateByName(ctx, srv.InternalURL, "finrelay-auth-"+deviceID, "FinRelay", jfUser, jfPass)
 	jfPass = ""
 	if err != nil {
 		if errors.Is(err, jellyfin.ErrUnauthorized) {
@@ -377,7 +375,7 @@ func (a *adminApp) handleUserEditPage(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	u, err := a.st.GetUser(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
-		a.renderError(w, r, http.StatusNotFound, "User Not Found", "That Finrelay user mapping does not exist.")
+		a.renderError(w, r, http.StatusNotFound, "User Not Found", "That FinRelay user mapping does not exist.")
 		return
 	}
 	if err != nil {
@@ -391,16 +389,6 @@ func (a *adminApp) handleUserEditPage(w http.ResponseWriter, r *http.Request) {
 
 	d := a.basePageData(r, "Edit "+u.DisplayName, "users")
 	d.EditUser = &dto
-	d.SelectedLibMap = make(map[string]bool, len(u.AllowedLibraryIDs))
-	for _, libID := range u.AllowedLibraryIDs {
-		d.SelectedLibMap[libID] = true
-	}
-
-	if srv, err := a.st.GetServer(ctx, u.ServerID); err == nil {
-		if views, err := a.jf.GetUserViews(ctx, srv.InternalURL, credsForUser(u)); err == nil {
-			d.AvailableLibs = views
-		}
-	}
 
 	a.renderPage(w, http.StatusOK, "user_edit.html", d)
 }
@@ -412,13 +400,6 @@ func (a *adminApp) handleUserFormUpdate(w http.ResponseWriter, r *http.Request) 
 	if !mode.Valid() {
 		mode = store.DeliveryModeProxied
 	}
-	var allowedLibs []string
-	for _, raw := range r.PostForm["allowed_library_ids"] {
-		if trimmed := strings.TrimSpace(raw); trimmed != "" {
-			allowedLibs = append(allowedLibs, trimmed)
-		}
-	}
-
 	_, err := a.st.UpdateUser(r.Context(), id, store.UpdateUserInput{
 		DisplayName:               r.PostFormValue("display_name"),
 		DeliveryMode:              mode,
@@ -427,7 +408,7 @@ func (a *adminApp) handleUserFormUpdate(w http.ResponseWriter, r *http.Request) 
 		ShowCatalog:               r.PostFormValue("show_catalog") == "on",
 		EnableSearch:              r.PostFormValue("enable_search") == "on",
 		EnableSubtitles:           r.PostFormValue("enable_subtitles") == "on",
-		AllowedLibraryIDs:         allowedLibs,
+		AllowedLibraryIDs:         []string{},
 		StreamNamePrefix:          r.PostFormValue("stream_name_prefix"),
 		Enabled:                   r.PostFormValue("enabled") == "on",
 	})
@@ -468,7 +449,7 @@ func (a *adminApp) handleUserFormReauth(w http.ResponseWriter, r *http.Request) 
 		username = u.JellyfinUsername
 	}
 	password := r.PostFormValue("jellyfin_password")
-	auth, err := a.jf.AuthenticateByName(ctx, srv.InternalURL, u.JellyfinDeviceID, "Finrelay ("+u.DisplayName+")", username, password)
+	auth, err := a.jf.AuthenticateByName(ctx, srv.InternalURL, u.JellyfinDeviceID, "FinRelay", username, password)
 	password = ""
 	if err != nil {
 		if errors.Is(err, jellyfin.ErrUnauthorized) {

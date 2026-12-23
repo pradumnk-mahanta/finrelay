@@ -12,14 +12,16 @@ import (
 	"time"
 
 	"github.com/pradumnk-mahanta/finrelay/src/jellyfin"
+	"github.com/pradumnk-mahanta/finrelay/src/playback"
 	"github.com/pradumnk-mahanta/finrelay/src/resolver"
 	"github.com/pradumnk-mahanta/finrelay/src/store"
 )
 
 const (
-	CatalogMoviesID = "finrelay-movies"
-	CatalogSeriesID = "finrelay-series"
-	catalogPageSize = 100
+	CatalogMoviesID      = "finrelay-movies"
+	CatalogSeriesID      = "finrelay-series"
+	catalogPageSize      = 100
+	maxWatchStateBodyLen = 256 << 10
 )
 
 // OnUnauthorizedFunc is invoked when Jellyfin rejects a user's AccessToken (HTTP 401).
@@ -29,9 +31,15 @@ type OnUnauthorizedFunc func(ctx context.Context, userID string)
 type Service struct {
 	jf                 *jellyfin.Client
 	resolver           *resolver.Resolver
+	tracker            *playback.Tracker
 	version            string
 	globalDeliveryBase func(ctx context.Context) string
 	onUnauthorized     OnUnauthorizedFunc
+}
+
+// SetTracker attaches a playback Tracker used to ingest AIOStreams watch_state v2 push events.
+func (s *Service) SetTracker(tr *playback.Tracker) {
+	s.tracker = tr
 }
 
 // NewService constructs a Stremio protocol handler service.
@@ -55,9 +63,10 @@ func NewService(
 }
 
 // BuildManifest produces a user-tailored Stremio addon manifest.
-func (s *Service) BuildManifest(user *store.User) Manifest {
-	prefix := userPrefix(user)
-	resources := make([]string, 0, 4)
+// The addon name displays only the Jellyfin server name (falling back to stream prefix / "FinRelay").
+func (s *Service) BuildManifest(user *store.User, srv *store.JellyfinServer) Manifest {
+	addonName := manifestAddonName(user, srv)
+	resources := make([]any, 0, 5)
 	catalogs := make([]CatalogDefinition, 0, 2)
 
 	if user.ShowCatalog || user.EnableSearch {
@@ -71,8 +80,8 @@ func (s *Service) BuildManifest(user *store.User) Manifest {
 		}
 		extra = append(extra, CatalogExtra{Name: "skip"})
 		catalogs = append(catalogs,
-			CatalogDefinition{Type: "movie", ID: CatalogMoviesID, Name: prefix + " Movies", Extra: extra},
-			CatalogDefinition{Type: "series", ID: CatalogSeriesID, Name: prefix + " Series", Extra: extra},
+			CatalogDefinition{Type: "movie", ID: CatalogMoviesID, Name: addonName + " Movies", Extra: extra},
+			CatalogDefinition{Type: "series", ID: CatalogSeriesID, Name: addonName + " Series", Extra: extra},
 		)
 	}
 
@@ -80,22 +89,33 @@ func (s *Service) BuildManifest(user *store.User) Manifest {
 	if user.EnableSubtitles {
 		resources = append(resources, "subtitles")
 	}
+	resources = append(resources, ManifestResource{
+		Name:       "watch_state",
+		Types:      []string{"movie", "series"},
+		IDPrefixes: []string{"jf:", "tt", "tmdb:", "tvdb:"},
+	})
 
 	return Manifest{
 		ID:          "org.finrelay.user." + shortID(user.ID),
 		Version:     s.version,
-		Name:        fmt.Sprintf("%s (%s)", prefix, user.DisplayName),
-		Description: "Per-user Jellyfin library bridge powered by Finrelay.",
+		Name:        addonName,
+		Description: "Jellyfin library bridge powered by FinRelay.",
 		Resources:   resources,
 		Types:       []string{"movie", "series"},
 		IDPrefixes:  []string{"jf:", "tt", "tmdb:", "tvdb:"},
 		Catalogs:    catalogs,
+		WatchState: &WatchStateManifest{
+			Version: 2,
+			Push: &WatchStatePushManifest{
+				Events: []string{"start", "pause", "stop", "played", "unplayed"},
+			},
+		},
 	}
 }
 
 // ServeManifest writes /{token}/manifest.json.
-func (s *Service) ServeManifest(w http.ResponseWriter, user *store.User) {
-	writeJSON(w, http.StatusOK, s.BuildManifest(user))
+func (s *Service) ServeManifest(w http.ResponseWriter, user *store.User, srv *store.JellyfinServer) {
+	writeJSON(w, http.StatusOK, s.BuildManifest(user, srv))
 }
 
 // ServeCatalog handles /{token}/catalog/{type}/{id}.json and /{extra}.json.
@@ -119,7 +139,6 @@ func (s *Service) ServeCatalog(w http.ResponseWriter, r *http.Request, user *sto
 	creds := credsForUser(user)
 	resp, err := s.jf.GetItems(r.Context(), srv.InternalURL, creds, jellyfin.ItemsQuery{
 		IncludeItemTypes: []string{jfType},
-		ParentIDs:        user.AllowedLibraryIDs,
 		SearchTerm:       searchTerm,
 		StartIndex:       skip,
 		Limit:            catalogPageSize,
@@ -330,6 +349,201 @@ func (s *Service) ServeSubtitles(w http.ResponseWriter, r *http.Request, user *s
 	}
 
 	writeJSON(w, http.StatusOK, SubtitlesResponse{Subtitles: subs})
+}
+
+// ServeWatchStatePush handles AIOStreams Watch State v2 push events at
+// POST /{token}/watch_state/push/{type}/{id}.json for both Direct and Proxied users.
+func (s *Service) ServeWatchStatePush(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer, mediaType, rawPathID string) {
+	if mediaType != "movie" && mediaType != "series" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	var ev WatchStatePushEvent
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxWatchStateBodyLen))
+	if err := dec.Decode(&ev); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid watch_state payload"})
+		return
+	}
+
+	eventName := strings.ToLower(strings.TrimSpace(ev.Event))
+	switch eventName {
+	case "start", "pause", "stop", "played", "unplayed":
+	default:
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	scope := strings.ToLower(strings.TrimSpace(ev.Scope))
+	if scope == "season" || scope == "series" {
+		// Bulk marks are not declared; acknowledge cleanly so AIOStreams does not retry forever.
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	if s.tracker != nil && !s.tracker.ClaimEventID(user.ID, ev.ID) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	releaseDedupe := func() {
+		if s.tracker != nil {
+			s.tracker.ReleaseEventID(user.ID, ev.ID)
+		}
+	}
+
+	itemID, err := s.resolveWatchStateItem(r.Context(), user, srv, mediaType, rawPathID, ev)
+	if err != nil {
+		if errors.Is(err, resolver.ErrNotFound) || errors.Is(err, resolver.ErrUnsupportedID) {
+			// Returning 204 prevents AIOStreams from retrying non-Jellyfin (e.g. Debrid) playback for 24h.
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		releaseDedupe()
+		if errors.Is(err, jellyfin.ErrUnauthorized) {
+			if s.onUnauthorized != nil {
+				s.onUnauthorized(r.Context(), user.ID)
+			}
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "jellyfin authentication expired"})
+			return
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "upstream jellyfin error"})
+		return
+	}
+
+	creds := credsForUser(user)
+	switch eventName {
+	case "start", "pause", "stop":
+		if s.tracker == nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		err = s.tracker.ReportExternalEvent(r.Context(), playback.ExternalPlaybackEvent{
+			EventID:    ev.ID,
+			Event:      eventName,
+			User:       user,
+			Server:     srv,
+			ItemID:     itemID,
+			PositionMs: ev.PositionMs,
+			DurationMs: ev.DurationMs,
+			Played:     ev.Played,
+		})
+	case "played":
+		err = s.jf.MarkItemPlayed(r.Context(), srv.InternalURL, creds, itemID)
+	case "unplayed":
+		err = s.jf.MarkItemUnplayed(r.Context(), srv.InternalURL, creds, itemID)
+	}
+
+	if err != nil {
+		if errors.Is(err, jellyfin.ErrNotFound) {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		releaseDedupe()
+		if errors.Is(err, jellyfin.ErrUnauthorized) {
+			if s.onUnauthorized != nil {
+				s.onUnauthorized(r.Context(), user.ID)
+			}
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "jellyfin authentication expired"})
+			return
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "upstream jellyfin error"})
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Service) resolveWatchStateItem(
+	ctx context.Context,
+	user *store.User,
+	srv *store.JellyfinServer,
+	mediaType, rawPathID string,
+	ev WatchStatePushEvent,
+) (string, error) {
+	candidates := buildWatchStateCandidates(mediaType, rawPathID, ev)
+	if len(candidates) == 0 {
+		return "", resolver.ErrUnsupportedID
+	}
+
+	var lastErr error
+	for _, cand := range candidates {
+		itemID, _, err := s.resolver.Resolve(ctx, user, srv, mediaType, cand)
+		if err == nil {
+			return itemID, nil
+		}
+		if errors.Is(err, resolver.ErrNotFound) || errors.Is(err, resolver.ErrUnsupportedID) {
+			lastErr = err
+			continue
+		}
+		return "", err
+	}
+	if lastErr != nil {
+		return "", lastErr
+	}
+	return "", resolver.ErrNotFound
+}
+
+func buildWatchStateCandidates(mediaType, rawPathID string, ev WatchStatePushEvent) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+
+	// Native Jellyfin video IDs resolve immediately without any provider ID scan.
+	if strings.HasPrefix(ev.VideoID, "jf:") {
+		add(ev.VideoID)
+	}
+	if strings.HasPrefix(rawPathID, "jf:") {
+		add(rawPathID)
+	}
+
+	seSuffix := ""
+	if mediaType == "series" && ev.Season != nil && ev.Episode != nil {
+		seSuffix = fmt.Sprintf(":%d:%d", *ev.Season, *ev.Episode)
+	}
+
+	// Prefer shared ids map to handle AIOStreams' two-id-space case (e.g. Kitsu videoId with IMDb metaId).
+	for _, provider := range []struct {
+		key    string
+		prefix string
+	}{
+		{"imdb", ""},
+		{"tmdb", "tmdb:"},
+		{"tvdb", "tvdb:"},
+	} {
+		val := ""
+		for k, v := range ev.IDs {
+			if strings.EqualFold(k, provider.key) {
+				val = strings.TrimSpace(v)
+				break
+			}
+		}
+		if val == "" {
+			continue
+		}
+		base := val
+		if provider.prefix != "" && !strings.HasPrefix(strings.ToLower(base), provider.prefix) {
+			base = provider.prefix + base
+		}
+		add(base + seSuffix)
+	}
+
+	add(ev.VideoID)
+	add(rawPathID)
+	if ev.MetaID != "" {
+		add(ev.MetaID + seSuffix)
+	}
+	return out
 }
 
 func (s *Service) baseURLs(r *http.Request, user *store.User, srv *store.JellyfinServer) (string, string) {
@@ -556,11 +770,20 @@ func buildBingeGroup(userID, groupKey string, info jellyfin.MediaInfo) string {
 	return fmt.Sprintf("finrelay-%s-%s-%s", shortID(userID), groupKey, quality)
 }
 
+func manifestAddonName(user *store.User, srv *store.JellyfinServer) string {
+	if srv != nil {
+		if name := strings.TrimSpace(srv.Name); name != "" {
+			return name
+		}
+	}
+	return userPrefix(user)
+}
+
 func userPrefix(user *store.User) string {
 	if p := strings.TrimSpace(user.StreamNamePrefix); p != "" {
 		return p
 	}
-	return "Finrelay"
+	return "FinRelay"
 }
 
 func credsForUser(user *store.User) jellyfin.Creds {
@@ -568,7 +791,7 @@ func credsForUser(user *store.User) jellyfin.Creds {
 		UserID:      user.JellyfinUserID,
 		AccessToken: user.JellyfinAccessToken,
 		DeviceID:    user.JellyfinDeviceID,
-		DeviceName:  "Finrelay (" + user.DisplayName + ")",
+		DeviceName:  "FinRelay",
 	}
 }
 

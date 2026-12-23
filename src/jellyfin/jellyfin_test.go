@@ -16,14 +16,14 @@ func TestBuildAuthHeaderSanitizesValues(t *testing.T) {
 	if strings.ContainsAny(h, "\r\n") {
 		t.Fatalf("header contained CRLF: %q", h)
 	}
-	if !strings.Contains(h, `Client="Finrelay"`) ||
+	if !strings.Contains(h, `Client="FinRelay"`) ||
 		!strings.Contains(h, `Device="AlicePhone"`) ||
 		!strings.Contains(h, `DeviceId="dev1"`) ||
 		!strings.Contains(h, `Token="token"`) {
 		t.Fatalf("unexpected header: %s", h)
 	}
 
-	noTok := BuildAuthHeader("1.0", "dev1", "Finrelay", "")
+	noTok := BuildAuthHeader("1.0", "dev1", "FinRelay", "")
 	if strings.Contains(noTok, "Token=") {
 		t.Fatalf("expected Token omitted when empty: %s", noTok)
 	}
@@ -179,12 +179,12 @@ func TestClientAgainstMockJellyfin(t *testing.T) {
 		t.Fatalf("GetPublicSystemInfo = (%+v, %v)", info, err)
 	}
 
-	auth, err := client.AuthenticateByName(ctx, mock.URL, "finrelay-u1", "Finrelay (Alice)", "alice", "pw123")
+	auth, err := client.AuthenticateByName(ctx, mock.URL, "finrelay-u1", "FinRelay", "alice", "pw123")
 	if err != nil || auth.AccessToken != "tok-alice" || auth.UserID != "u-alice" {
 		t.Fatalf("AuthenticateByName = (%+v, %v)", auth, err)
 	}
 
-	creds := Creds{UserID: auth.UserID, AccessToken: auth.AccessToken, DeviceID: "finrelay-u1", DeviceName: "Finrelay (Alice)"}
+	creds := Creds{UserID: auth.UserID, AccessToken: auth.AccessToken, DeviceID: "finrelay-u1", DeviceName: "FinRelay"}
 
 	// Wrong token returns ErrUnauthorized.
 	badCreds := creds
@@ -210,24 +210,24 @@ func TestClientAgainstMockJellyfin(t *testing.T) {
 	}
 
 	// Provider ID strict matching + fallback + episode lookup.
-	it, err := client.FindItemByProviderID(ctx, mock.URL, creds, "imdb", "tt0133093", "Movie", nil, nil, nil)
+	it, err := client.FindItemByProviderID(ctx, mock.URL, creds, "imdb", "tt0133093", "Movie", nil, nil)
 	if err != nil || it.ID != "matrix-id" {
 		t.Fatalf("imdb match = (%+v, %v)", it, err)
 	}
-	fb, err := client.FindItemByProviderID(ctx, mock.URL, creds, "imdb", "tt9000001", "Movie", nil, nil, nil)
+	fb, err := client.FindItemByProviderID(ctx, mock.URL, creds, "imdb", "tt9000001", "Movie", nil, nil)
 	if err != nil || fb.ID != "fallback-id" {
 		t.Fatalf("imdb fallback = (%+v, %v)", fb, err)
 	}
-	tm, err := client.FindItemByProviderID(ctx, mock.URL, creds, "tmdb", "603", "Movie", nil, nil, nil)
+	tm, err := client.FindItemByProviderID(ctx, mock.URL, creds, "tmdb", "603", "Movie", nil, nil)
 	if err != nil || tm.ID != "matrix-id" {
 		t.Fatalf("tmdb match = (%+v, %v)", tm, err)
 	}
-	ep, err := client.FindItemByProviderID(ctx, mock.URL, creds, "tvdb", "81189", "Series", &s1b, &e2, nil)
+	ep, err := client.FindItemByProviderID(ctx, mock.URL, creds, "tvdb", "81189", "Series", &s1b, &e2)
 	if err != nil || ep.ID != "bb-s1e2" {
 		t.Fatalf("tvdb episode match = (%+v, %v)", ep, err)
 	}
 	missingEp := 99
-	if _, err := client.FindItemByProviderID(ctx, mock.URL, creds, "tvdb", "81189", "Series", &s1, &missingEp, nil); !errors.Is(err, ErrNotFound) {
+	if _, err := client.FindItemByProviderID(ctx, mock.URL, creds, "tvdb", "81189", "Series", &s1, &missingEp); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing episode err = %v, want ErrNotFound", err)
 	}
 
@@ -272,6 +272,58 @@ func TestClientAgainstMockJellyfin(t *testing.T) {
 	}
 	if !strings.Contains(lastAuthHeader, `DeviceId="finrelay-u1"`) {
 		t.Fatalf("unexpected auth header: %s", lastAuthHeader)
+	}
+}
+
+func TestFindItemFallbackWhenAnyProviderIdEqualsIgnored(t *testing.T) {
+	ctx := context.Background()
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/Users/u1/Items":
+			// Simulate stock Jellyfin ignoring AnyProviderIdEquals and returning unfiltered pages.
+			start := r.URL.Query().Get("StartIndex")
+			if start == "500" {
+				_ = json.NewEncoder(w).Encode(ItemsResponse{
+					TotalRecordCount: 501,
+					Items: []Item{{
+						ID:          "target-movie",
+						Name:        "Target Movie",
+						ProviderIDs: map[string]string{"Imdb": "tt39139925"},
+					}},
+				})
+				return
+			}
+			// Page 1 returns 500 unrelated items when called with Limit=500, or 1 unrelated item for Limit=25.
+			if r.URL.Query().Get("Limit") == "25" {
+				_ = json.NewEncoder(w).Encode(ItemsResponse{
+					TotalRecordCount: 501,
+					Items:            []Item{{ID: "unrelated-1", Name: "Unrelated", ProviderIDs: map[string]string{"Imdb": "tt0000001"}}},
+				})
+				return
+			}
+			page1 := make([]Item, 500)
+			for i := range page1 {
+				page1[i] = Item{ID: "u-item", ProviderIDs: map[string]string{"Imdb": "tt0000001"}}
+			}
+			_ = json.NewEncoder(w).Encode(ItemsResponse{TotalRecordCount: 501, Items: page1})
+		case r.Method == http.MethodGet && r.URL.Path == "/Users/u1/Items/target-movie":
+			_ = json.NewEncoder(w).Encode(Item{
+				ID:          "target-movie",
+				Name:        "Target Movie",
+				ProviderIDs: map[string]string{"Imdb": "tt39139925"},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mock.Close()
+
+	client := NewClient("test", mock.Client())
+	creds := Creds{UserID: "u1", AccessToken: "tok1", DeviceID: "dev1"}
+	got, err := client.FindItemByProviderID(ctx, mock.URL, creds, "imdb", "tt39139925", "Movie", nil, nil)
+	if err != nil || got.ID != "target-movie" {
+		t.Fatalf("FindItemByProviderID stock JF fallback = (%+v, %v), want target-movie", got, err)
 	}
 }
 

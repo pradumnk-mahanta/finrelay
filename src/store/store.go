@@ -14,7 +14,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Store provides SQLite-backed persistence for Finrelay with AES-256-GCM field encryption.
+// Store provides SQLite-backed persistence for FinRelay with AES-256-GCM field encryption.
 type Store struct {
 	db     *sql.DB
 	cipher *crypto.Cipher

@@ -1,12 +1,12 @@
-# Finrelay — Implementation Plan
+# FinRelay — Implementation Plan
 
-This document outlines the architecture, language evaluation, data model, API contracts, dashboard design, and phased implementation roadmap for **Finrelay**, a multi-user Jellyfin-to-Stremio addon bridge built to work seamlessly with **AIOStreams** and standalone Stremio clients.
+This document outlines the architecture, language evaluation, data model, API contracts, dashboard design, and phased implementation roadmap for **FinRelay**, a multi-user Jellyfin-to-Stremio addon bridge built to work seamlessly with **AIOStreams** and standalone Stremio clients.
 
 ---
 
 ## 1. Problem Statement & Lessons from `stremio-jellyfin-bridge`
 
-We reviewed the reference fork (`stremio-jellyfin-bridge`) to identify useful Jellyfin/Stremio integration lessons as well as gaps that Finrelay must solve from the ground up.
+We reviewed the reference fork (`stremio-jellyfin-bridge`) to identify useful Jellyfin/Stremio integration lessons as well as gaps that FinRelay must solve from the ground up.
 
 ### What Worked Well in the Reference Project (Keep / Adapt)
 - **Strict ID & Episode Verification:** When querying Jellyfin by `AnyProviderIdEquals`, double-checking the returned `ProviderIds` and exact `ParentIndexNumber` (season) + `IndexNumber` (episode) prevents mismatched streams.
@@ -14,8 +14,8 @@ We reviewed the reference fork (`stremio-jellyfin-bridge`) to identify useful Je
 - **Subtitle Language Normalization:** Mapping Jellyfin subtitle metadata (`Language`, `DisplayLanguage`, `Title`) to 3-letter ISO-639-2 codes (`eng`, `spa`, `fre`, etc.) ensures Stremio displays tracks properly.
 - **Optional Catalog Visibility:** Allowing users to hide Jellyfin Discover/Home catalog rows while keeping stream/search lookup active is great for AIOStreams users who already use Cinemeta/TMDB catalogs.
 
-### Key Limitations Solved by Finrelay
-| Area | `stremio-jellyfin-bridge` | Finrelay Design |
+### Key Limitations Solved by FinRelay
+| Area | `stremio-jellyfin-bridge` | FinRelay Design |
 | :--- | :--- | :--- |
 | **Users & Auth** | Single global `JELLYFIN_API_KEY` + one username in `.env` | Multi-user; per-user Jellyfin login (`AuthenticateByName`), per-user `AccessToken` + unique `DeviceId` |
 | **Manifests** | Single static `/manifest.json` | Per-user opaque manifest URLs (`/{manifestToken}/manifest.json`), rotatable/revocable |
@@ -32,7 +32,7 @@ We reviewed the reference fork (`stremio-jellyfin-bridge`) to identify useful Je
 
 ## 2. Language & Stack Exploration
 
-We evaluated **Go**, **Node.js (TypeScript)**, and **Python** against Finrelay's actual workload: concurrent HTTP media streaming/Range proxying, stateful playback session tracking, dual-port HTTP serving, low-overhead Docker deployment next to AIOStreams, an embedded admin UI, and future transcoding readiness.
+We evaluated **Go**, **Node.js (TypeScript)**, and **Python** against FinRelay's actual workload: concurrent HTTP media streaming/Range proxying, stateful playback session tracking, dual-port HTTP serving, low-overhead Docker deployment next to AIOStreams, an embedded admin UI, and future transcoding readiness.
 
 ### Comparison Matrix
 
@@ -48,8 +48,8 @@ We evaluated **Go**, **Node.js (TypeScript)**, and **Python** against Finrelay's
 | **Maintenance / Ecosystem Stability** | **Very High.** Stdlib covers HTTP, crypto, JSON, templates, TLS; very few external dependencies. | **Moderate.** Higher dependency churn across npm packages. | **Moderate.** Virtualenvs/packaging + async ecosystem churn. |
 
 ### Recommendation
-**Go (1.23+)** is the recommended language for Finrelay:
-- Finrelay spends most of its runtime doing **network I/O, Range-request proxying, header manipulation, and concurrent connection lifecycle tracking** — Go's exact sweet spot.
+**Go (1.23+)** is the recommended language for FinRelay:
+- FinRelay spends most of its runtime doing **network I/O, Range-request proxying, header manipulation, and concurrent connection lifecycle tracking** — Go's exact sweet spot.
 - Running alongside AIOStreams and Jellyfin on a home server/NAS benefits from Go's minimal memory footprint and single-binary Docker image.
 - **Dashboard UI:** Server-rendered Go `html/template` + **HTMX** + clean minimal CSS (embedded via `go:embed`). This keeps the entire codebase single-language (Go only), eliminates Node build stages, stays fast and interactive, and is easy for both humans and AI agents to maintain. *(If a richer SPA is preferred later, swapping the embedded static assets to Vite/React requires zero backend API changes because the Admin UI will sit on top of clean Admin endpoints.)*
 
@@ -93,30 +93,30 @@ We evaluated **Go**, **Node.js (TypeScript)**, and **Python** against Finrelay's
 
 #### Mode A — Proxied Mode (Full Bridge + Playback Logging)
 ```
-AIOStreams ──(manifest, catalog, meta, stream, subs)──► Finrelay (:7000) ──► Jellyfin
-AIOStreams ──(video stream, subtitles, artwork)───────► Finrelay (:7000) ──► Jellyfin
+AIOStreams ──(manifest, catalog, meta, stream, subs)──► FinRelay (:7000) ──► Jellyfin
+AIOStreams ──(video stream, subtitles, artwork)───────► FinRelay (:7000) ──► Jellyfin
                                                                │
                                                                └──(Playing / Progress / Stopped)──► Jellyfin
 ```
-- All returned URLs (`stream.url`, `subtitle.url`, `meta.poster`, `meta.background`) point to Finrelay's own `/proxy/...` routes.
+- All returned URLs (`stream.url`, `subtitle.url`, `meta.poster`, `meta.background`) point to FinRelay's own `/proxy/...` routes.
 - Jellyfin's address and the user's Jellyfin `AccessToken` are **never** exposed in URLs.
-- Finrelay observes media streaming in real time and reports playback sessions to Jellyfin under that user's account.
+- FinRelay observes media streaming in real time and reports playback sessions to Jellyfin under that user's account.
 
 #### Mode B — Direct / Non-Proxied Mode (Discovery Only)
 ```
-AIOStreams ──(manifest, catalog, meta, stream list, sub list)──► Finrelay (:7000) ──► Jellyfin
+AIOStreams ──(manifest, catalog, meta, stream list, sub list)──► FinRelay (:7000) ──► Jellyfin
 AIOStreams ──(video stream, subtitles, artwork)─────────────────────────────────────► Jellyfin
 ```
-- Finrelay queries Jellyfin using the user's credentials to resolve items, media sources, and subtitle tracks.
+- FinRelay queries Jellyfin using the user's credentials to resolve items, media sources, and subtitle tracks.
 - Returned `stream.url`, `subtitle.url`, and image URLs point directly to Jellyfin (using the server's configured **Direct/Public Jellyfin URL** or internal URL depending on network setup) authenticated with that user's per-user `AccessToken` + `DeviceId`.
-- Zero media bandwidth passes through Finrelay.
+- Zero media bandwidth passes through FinRelay.
 
 ### 3.3 Internal vs. External URL Handling (Critical for AIOStreams)
-Because AIOStreams can either **proxy streams itself** (e.g., via StremThru / MediaFlow / built-in proxy inside Docker) OR **pass URLs directly to Stremio clients**, Finrelay models URLs explicitly:
+Because AIOStreams can either **proxy streams itself** (e.g., via StremThru / MediaFlow / built-in proxy inside Docker) OR **pass URLs directly to Stremio clients**, FinRelay models URLs explicitly:
 
 | Setting | Scope | Purpose | Example |
 | :--- | :--- | :--- | :--- |
-| `jellyfin_internal_url` | Jellyfin Server | Used by Finrelay to call the Jellyfin API & proxy media | `http://jellyfin:8096` |
+| `jellyfin_internal_url` | Jellyfin Server | Used by FinRelay to call the Jellyfin API & proxy media | `http://jellyfin:8096` |
 | `jellyfin_public_url` | Jellyfin Server (optional) | Used in **Direct Mode** as the base URL for stream/sub/image links handed to AIOStreams/clients. Falls back to `jellyfin_internal_url` if AIOStreams fetches over Docker network. | `https://jf.example.com` or `http://jellyfin:8096` |
 | `delivery_base_url` | Global / Per-User override (optional) | Used in **Proxied Mode** to build `/proxy/...` URLs. Defaults to deriving from the incoming `Host` / `X-Forwarded-Proto` + `X-Forwarded-Host` headers if unset! | `http://finrelay:7000` (if AIO proxies) or `https://finrelay.example.com` (if clients connect directly) |
 
@@ -135,7 +135,7 @@ Deriving the default base URL from the incoming request (`X-Forwarded-Proto` / `
 3. **`jellyfin_servers`**
    - `id`, `name`, `internal_url`, `public_url` (nullable), `is_default`, `created_at`, `updated_at`
    - *(Supporting a `jellyfin_servers` table from day one costs almost nothing and naturally supports multiple Jellyfin servers later.)*
-4. **`users`** (Finrelay User ↔ Jellyfin Account ↔ Manifest Mapping)
+4. **`users`** (FinRelay User ↔ Jellyfin Account ↔ Manifest Mapping)
    - `id` (UUID)
    - `server_id` (FK -> `jellyfin_servers.id`)
    - `display_name` (friendly label in dashboard & manifest)
@@ -153,7 +153,7 @@ Deriving the default base URL from the incoming request (`X-Forwarded-Proto` / `
    - `enable_search` (boolean — allow catalog search)
    - `enable_subtitles` (boolean — expose Jellyfin subtitles resource)
    - `allowed_library_ids` (JSON array of Jellyfin library/parent IDs; empty = all libraries the Jellyfin user has access to)
-   - `stream_name_prefix` (optional label shown on stream results, e.g. `Finrelay`)
+   - `stream_name_prefix` (optional label shown on stream results, e.g. `FinRelay`)
    - `enabled` (boolean — pause/disable a user's manifest without deleting them)
    - `last_seen_at`, `created_at`, `updated_at`
 5. **`app_settings`**
@@ -161,13 +161,13 @@ Deriving the default base URL from the incoming request (`X-Forwarded-Proto` / `
 
 ### 4.2 Credential & Token Security
 - **Master Key (`FINRELAY_SECRET_KEY`):**
-  - 32-byte key (hex or base64). If not provided via environment variable, Finrelay generates one cryptographically on first boot and saves it to `${FINRELAY_DATA_DIR}/master.key` with `0600` permissions.
+  - 32-byte key (hex or base64). If not provided via environment variable, FinRelay generates one cryptographically on first boot and saves it to `${FINRELAY_DATA_DIR}/master.key` with `0600` permissions.
 - **Jellyfin Login Flow (Zero Password Storage):**
   1. Admin enters Jellyfin username + password in the Dashboard's "Add User" or "Re-authenticate" form.
-  2. Finrelay sends `POST {internal_url}/Users/AuthenticateByName` with `Authorization: MediaBrowser Client="Finrelay", Device="Finrelay (<display_name>)", DeviceId="<jellyfin_device_id>", Version="<version>"`.
+  2. FinRelay sends `POST {internal_url}/Users/AuthenticateByName` with `Authorization: MediaBrowser Client="FinRelay", Device="FinRelay", DeviceId="<jellyfin_device_id>", Version="<version>"`.
   3. Jellyfin returns `AccessToken` and `User.Id`.
-  4. Finrelay discards the password immediately, encrypts `AccessToken` with AES-256-GCM, and saves it to SQLite.
-  5. Note: Jellyfin `AccessToken`s remain valid indefinitely until explicitly revoked or the device is deleted in Jellyfin. If Jellyfin ever responds `401 Unauthorized`, Finrelay marks `auth_status = 'expired'` and shows a clear warning badge + "Re-authenticate" button in the dashboard.
+  4. FinRelay discards the password immediately, encrypts `AccessToken` with AES-256-GCM, and saves it to SQLite.
+  5. Note: Jellyfin `AccessToken`s remain valid indefinitely until explicitly revoked or the device is deleted in Jellyfin. If Jellyfin ever responds `401 Unauthorized`, FinRelay marks `auth_status = 'expired'` and shows a clear warning badge + "Re-authenticate" button in the dashboard.
 - **Manifest Token Rotation:**
   - Each user gets a 32-byte URL-safe random token (`base64url`).
   - Rotating the token updates `manifest_token_hash` & `manifest_token_enc`, immediately invalidating the previous manifest URL.
@@ -186,7 +186,7 @@ All routes under `/{token}/...` pass through a lightweight middleware that:
 1. **`GET /{token}/manifest.json`**
    - Dynamically tailored to the user's configuration:
      - `id`: `org.finrelay.user.<short-user-id>` (unique per user so Stremio/AIOStreams treats each user's addon cleanly)
-     - `name`: `Finrelay (<display_name>)` (or custom prefix)
+     - `name`: Jellyfin server name only (e.g., `JellyFlix`) — falls back to stream prefix / `FinRelay` if empty.
      - `types`: `["movie", "series"]`
      - `idPrefixes`: `["jf:", "tt", "tmdb:", "tvdb:"]`
      - `resources`: `["catalog", "meta", "stream"]` + `"subtitles"` if `enable_subtitles` is true
@@ -194,7 +194,7 @@ All routes under `/{token}/...` pass through a lightweight middleware that:
 
 2. **`GET /{token}/catalog/{type}/{id}.json` & `GET /{token}/catalog/{type}/{id}/{extra}.json`**
    - Parses Stremio's `extra` path segment (`search=...&skip=...`).
-   - Queries `GET /Users/{jellyfinUserId}/Items` with `IncludeItemTypes` (`Movie` or `Series`), `Recursive=true`, `StartIndex=skip`, `Limit=100`, `SearchTerm`, and `ParentId` (if `allowed_library_ids` is configured).
+   - Queries `GET /Users/{jellyfinUserId}/Items` with `IncludeItemTypes` (`Movie` or `Series`), `Recursive=true`, `StartIndex=skip`, `Limit=100`, and `SearchTerm`. Library access is derived strictly from the user's Jellyfin account permissions.
    - Maps items to Stremio `MetaPreview` objects (`id: "jf:<itemId>"`, `poster`, `logo`, `releaseInfo`, `description`, `genres`).
    - Image URLs use `/proxy/image/...` in Proxied Mode or direct Jellyfin URLs in Direct Mode.
 
@@ -206,9 +206,7 @@ All routes under `/{token}/...` pass through a lightweight middleware that:
 4. **`GET /{token}/stream/{type}/{id}.json`**
    - **ID Resolution Pipeline:**
      - `jf:<itemId>` -> direct item ID.
-     - `tt<digits>[:season:episode]` -> `AnyProviderIdEquals=imdb.<id>` (and fallback `AnyProviderIdEquals=<id>` for Jellyfin version compatibility), strictly validating `ProviderIds.Imdb == imdbId`.
-     - `tmdb:<id>[:season:episode]` -> strictly validating `ProviderIds.Tmdb == tmdbId`.
-     - `tvdb:<id>[:season:episode]` -> strictly validating `ProviderIds.Tvdb == tvdbId`.
+     - Because stock Jellyfin ignores Emby's `AnyProviderIdEquals` query parameter on `/Items`, FinRelay builds a lightweight per-user paginated `Fields=ProviderIds` index (`imdb:`, `tmdb:`, `tvdb:`) cached with a short TTL (plus a 30s miss-refresh grace). `FindItemByProviderID` still tries `AnyProviderIdEquals` first as a fast path for compatible servers/plugins and falls back to the index.
      - For series episodes, strictly match `ParentIndexNumber == season && IndexNumber == episode` (falling back to `/Shows/{seriesId}/Episodes?Season={season}`).
      - Cache resolved `(userId, externalId) -> jellyfinItemId` with a short TTL (e.g., 5 minutes) to keep repeated AIOStreams queries fast.
    - **PlaybackInfo & Stream Generation:**
@@ -220,7 +218,7 @@ All routes under `/{token}/...` pass through a lightweight middleware that:
        - Audio codec & layout (`TrueHD Atmos 7.1`, `DTS-HD MA 5.1`, `EAC3 5.1`, `AAC 2.0`)
        - Container (`MKV`, `MP4`), file size (`Size`), filename (`Path` basename)
      - Builds AIOStreams-friendly Stremio stream object:
-       - `name`: e.g. `Finrelay\n2160p DV`
+       - `name`: e.g. `FinRelay\n2160p DV`
        - `description`: formatted filename, codec/audio tags, size, mode indicator
        - `url`:
          - **Proxied:** `{deliveryBase}/{token}/proxy/stream/{itemId}/{mediaSourceId}`
@@ -267,21 +265,21 @@ All proxy endpoints validate that path params contain only safe characters (UUID
    - Returns `{ "status": "ok", "version": "..." }` for Docker healthchecks.
 
 ### 5.3 AIOStreams Parser & Future Marketplace Preset Compatibility
-AIOStreams Marketplace presets (`packages/core/src/presets/` in `Viren070/AIOStreams`) wrap external HTTP Stremio addons regardless of backend language (for example, StremThru and Bitmagnet are written in Go, Comet in Python, and Zilean in C#). Finrelay will follow a stable, deterministic stream formatting contract from Day 1 so it works seamlessly with AIOStreams' **Custom** addon parser today and is straightforward to submit as an official **AIOStreams Marketplace Preset** later:
+AIOStreams Marketplace presets (`packages/core/src/presets/` in `Viren070/AIOStreams`) wrap external HTTP Stremio addons regardless of backend language (for example, StremThru and Bitmagnet are written in Go, Comet in Python, and Zilean in C#). FinRelay will follow a stable, deterministic stream formatting contract from Day 1 so it works seamlessly with AIOStreams' **Custom** addon parser today and is straightforward to submit as an official **AIOStreams Marketplace Preset** later:
 
-- **Stable Manifest URL Contract:** `{baseUrl}/{token}/manifest.json` — lets a future `FinrelayPreset` accept either a full Manifest URL or `(Finrelay Base URL + User Manifest Token)` in the AIOStreams UI.
+- **Stable Manifest URL Contract:** `{baseUrl}/{token}/manifest.json` — lets a future `FinRelayPreset` accept either a full Manifest URL or `(FinRelay Base URL + User Manifest Token)` in the AIOStreams UI.
 - **Deterministic Stream Fields (`StreamParser`-friendly):**
   - `behaviorHints.filename`: Exact media filename from Jellyfin (primary input for AIOStreams' filename parser).
   - `behaviorHints.videoSize`: Exact byte size from Jellyfin `MediaSource.Size`.
   - `behaviorHints.bingeGroup`: Stable grouping key (`finrelay-<userId>-<seriesOrItemId>-<quality>`).
-  - `name`: Prefix + resolution/HDR badge (e.g., `Finrelay\n2160p DV`), keeping library indicators consistent so a future `FinrelayStreamParser` can flag `library: true` reliably.
-  - `description`: Structured, line-delimited fields mirroring AIOStreams' StremThru parser conventions (filename, video codec, HDR tags, audio codec & channels, audio languages, subtitle languages, human-readable size, and probed bitrate) so both generic AIOStreams parsing and a dedicated `FinrelayStreamParser` extract probed Jellyfin media info accurately without guessing.
+  - `name`: Prefix + resolution/HDR badge (e.g., `FinRelay\n2160p DV`), keeping library indicators consistent so a future `FinRelayStreamParser` can flag `library: true` reliably.
+  - `description`: Structured, line-delimited fields mirroring AIOStreams' StremThru parser conventions (filename, video codec, HDR tags, audio codec & channels, audio languages, subtitle languages, human-readable size, and probed bitrate) so both generic AIOStreams parsing and a dedicated `FinRelayStreamParser` extract probed Jellyfin media info accurately without guessing.
 
 ---
 
 ## 6. Playback Tracking & Scrobbling Design
 
-Accurately logging playback to each user's Jellyfin account is a central requirement of Finrelay.
+Accurately logging playback to each user's Jellyfin account is a central requirement of FinRelay.
 
 ### Why Naive Approaches Fail
 - Reporting playback inside `/stream/{type}/{id}.json` is **wrong** because Stremio and AIOStreams query `/stream` when browsing, before the user clicks play.
@@ -290,8 +288,8 @@ Accurately logging playback to each user's Jellyfin account is a central require
   - A tiny `Range: bytes=0-65535` probe + an end-of-file probe (`moov` atom / MKV cues)
   - Multiple sequential or overlapping `Range` chunk requests as playback continues or the user seeks.
 
-### Finrelay Playback Session Tracker (Proxied Mode)
-Finrelay runs an in-memory **Session Coordinator** keyed by `(userId, itemId, mediaSourceId)`:
+### FinRelay Playback Session Tracker (Proxied Mode)
+FinRelay runs an in-memory **Session Coordinator** keyed by `(userId, itemId, mediaSourceId)`:
 
 1. **Session Activation:**
    - When a `GET` request streams substantial bytes (e.g., > 256 KB transferred or sustained open connection > 2s, skipping pure `HEAD` or tiny metadata probes), the coordinator opens or refreshes an active session for `(userId, itemId, mediaSourceId)`.
@@ -321,10 +319,10 @@ Finrelay runs an in-memory **Session Coordinator** keyed by `(userId, itemId, me
 4. **Concurrency Safety:**
    - If the same user starts playing a *different* item, immediately stop their previous session and start the new one.
 
-### Direct Mode Behavior
-- In Direct Mode, media bytes bypass Finrelay completely, so Finrelay cannot observe stream start/progress/stop.
-- Finrelay still includes the user's `AccessToken`, `DeviceId`, and `PlaySessionId` in the direct Jellyfin stream URL so Jellyfin authenticates and logs the access under that user's account.
-- The Dashboard will clearly explain this distinction when selecting **Proxied** vs. **Direct** mode per user.
+### Direct Mode Behavior & AIOStreams `watch_state` v2
+- In Direct Mode, media bytes bypass FinRelay completely, so FinRelay cannot observe stream start/progress/stop from proxy sockets.
+- FinRelay still includes the user's `AccessToken`, `DeviceId`, and `PlaySessionId` in direct Jellyfin stream URLs.
+- FinRelay also implements the **AIOStreams Watch State v2 push** resource (`watch_state`, `POST /{token}/watch_state/push/{type}/{id}.json`), handling `start`, `pause`, `stop`, `played`, and `unplayed` with per-user idempotency and two-id-space (`ids` map) resolution. When AIOStreams sends `watch_state` events, both **Direct** and **Proxied** sessions appear live on the FinRelay Overview page and report `Playing` / `Progress` / `Stopped` (and played/unplayed marks) to Jellyfin. If a Proxied session is already active for the same item, `watch_state` upgrades it in place with exact player timestamps instead of double-reporting `Playing`.
 
 ---
 
@@ -351,9 +349,9 @@ The Dashboard runs on its own HTTP listener (`FINRELAY_ADMIN_PORT`, default `700
      - Display Name
      - Jellyfin Username & Password -> clicking Save authenticates against Jellyfin immediately, verifies credentials, stores encrypted `AccessToken` + `UserId`, discards password, and generates a unique manifest token.
    - **Per-User Configuration:**
-     - Delivery Mode toggle: **Proxied** (recommended for full playback logging & hidden credentials) vs. **Direct** (lower Finrelay bandwidth; AIO/client streams straight from Jellyfin).
+     - Delivery Mode toggle: **Proxied** (recommended for full playback logging & hidden credentials) vs. **Direct** (lower FinRelay bandwidth; AIO/client streams straight from Jellyfin).
      - Catalog & Feature toggles: Show in Stremio Discover/Home, Enable Search, Enable Subtitles.
-     - Library Scope selector: Fetches that user's available Jellyfin views (`/Users/{id}/Views`) and lets admin pick "All Libraries" or specific Movie/TV libraries.
+     - Library access is derived automatically from the user's Jellyfin account permissions (no library checkboxes in the Admin UI).
      - Optional URL overrides (Delivery Base URL override / Direct Jellyfin URL override).
      - Enable / Disable user switch.
    - **Manifest URL Helper (Copy-Ready):**
@@ -374,7 +372,7 @@ Although v1 focuses on Direct Play / Direct Stream, the codebase will include cl
 
 1. **Strategy Interface (`StreamStrategy`):**
    - `DirectPlayStrategy` (v1: proxied or direct raw `/Videos/{id}/stream?static=true`)
-   - Future `JellyfinHLSStrategy`: requests Jellyfin's `/Videos/{id}/master.m3u8` with target codec/bitrate profiles; when in Proxied Mode, uses an **HLS Playlist Rewriter** to rewrite variant playlists and `.ts`/`.m4s` segment URIs through Finrelay's `/proxy/hls/...` route (so Jellyfin credentials stay hidden) and calls `DELETE /Videos/ActiveEncodings?deviceId=...&playSessionId=...` when the playback session stops.
+   - Future `JellyfinHLSStrategy`: requests Jellyfin's `/Videos/{id}/master.m3u8` with target codec/bitrate profiles; when in Proxied Mode, uses an **HLS Playlist Rewriter** to rewrite variant playlists and `.ts`/`.m4s` segment URIs through FinRelay's `/proxy/hls/...` route (so Jellyfin credentials stay hidden) and calls `DELETE /Videos/ActiveEncodings?deviceId=...&playSessionId=...` when the playback session stops.
    - Future `LocalFFmpegStrategy` (optional): wraps `ffmpeg` via `exec.CommandContext` with hardware acceleration flags (VAAPI/NVENC/QSV) and bounded worker concurrency.
 2. **Per-User Playback Profile Field:**
    - The `users` table and stream generator are structured to easily add per-user profile flags later (e.g., `allow_transcode`, `max_bitrate_bps`, `prefer_codec`) without breaking existing manifests.
@@ -471,7 +469,7 @@ finrelay/
 - Finalize `README.md` with Docker Compose examples for AIOStreams shared-network setups, troubleshooting tips, and reverse proxy notes.
 
 ### Phase 6 — Future Enhancements (Post-v1 Backlog)
-- **AIOStreams Marketplace Preset:** Contribute a `finrelay.ts` preset (`FinrelayPreset` + `FinrelayStreamParser`) to `Viren070/AIOStreams` leveraging Finrelay's deterministic stream format and `{baseUrl}/{token}/manifest.json` URL contract so self-hosters can configure Finrelay directly from the AIOStreams Marketplace UI.
+- **AIOStreams Marketplace Preset:** Contribute a `finrelay.ts` preset (`FinRelayPreset` + `FinRelayStreamParser`) to `Viren070/AIOStreams` leveraging FinRelay's deterministic stream format and `{baseUrl}/{token}/manifest.json` URL contract so self-hosters can configure FinRelay directly from the AIOStreams Marketplace UI.
 - **Jellyfin-Delegated HLS Transcoding:** Opt-in per-user transcoding stream option with HLS playlist URL rewriting in Proxied Mode and `ActiveEncodings` cleanup on stop.
 - **Optional Local Remuxing / Transcoding:** Clean FFmpeg worker integration if ever needed outside Jellyfin.
 - **Optional Redirect-Beacon Mode:** Lightweight `302` redirect option for Direct Mode users who want stream-start detection without proxying video bytes.

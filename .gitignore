@@ -24,3 +24,4 @@ coverage.out
 Thumbs.db
 .vscode/
 .idea/
+__debug_bin.exe

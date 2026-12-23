@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{{.Title}} — Finrelay</title>
+  <title>{{.Title}} — FinRelay</title>
   {{if .CSRFToken}}<meta name="csrf-token" content="{{.CSRFToken}}">{{end}}
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/app.js" defer></script>
@@ -12,7 +12,7 @@
   <div class="shell">
     {{if .AdminUser}}
     <header class="topbar">
-      <a class="brand" href="/">Finrelay</a>
+      <a class="brand" href="/">FinRelay</a>
       <nav class="nav">
         <a href="/" class="{{if eq .Nav "overview"}}active{{end}}">Overview</a>
         <a href="/servers" class="{{if eq .Nav "servers"}}active{{end}}">Servers</a>
@@ -36,7 +36,7 @@
     </main>
 
     <footer class="footer">
-      <span>Finrelay {{.Version}}</span>
+      <span>FinRelay {{.Version}}</span>
       <span>Delivery :{{.DeliveryPort}} • Admin :{{.AdminPort}}</span>
     </footer>
   </div>

@@ -45,11 +45,11 @@
         <option value="proxied" {{if eq .EditUser.DeliveryMode "proxied"}}selected{{end}}>Proxied — Full playback logging &amp; private credentials</option>
         <option value="direct" {{if eq .EditUser.DeliveryMode "direct"}}selected{{end}}>Direct — Zero proxy bandwidth (direct Jellyfin URLs)</option>
       </select>
-      <span class="hint">In Direct Mode, media bytes bypass Finrelay so progress heartbeats cannot be tracked.</span>
+      <span class="hint">In Direct Mode, media bytes bypass FinRelay so progress heartbeats cannot be tracked.</span>
     </label>
     <label class="field">
       <span>Stream Name Prefix (optional)</span>
-      <input type="text" name="stream_name_prefix" value="{{.EditUser.StreamNamePrefix}}" placeholder="Finrelay">
+      <input type="text" name="stream_name_prefix" value="{{.EditUser.StreamNamePrefix}}" placeholder="FinRelay">
     </label>
     <label class="field">
       <span>Delivery Base URL Override (optional)</span>
@@ -67,19 +67,7 @@
     </div>
 
     <div class="full-span">
-      <span class="label">Library Scope (leave all unchecked for all accessible libraries)</span>
-      {{if .AvailableLibs}}
-        <div class="checkbox-row mt-sm">
-          {{range .AvailableLibs}}
-          <label class="checkbox-field">
-            <input type="checkbox" name="allowed_library_ids" value="{{.ID}}" {{if index $.SelectedLibMap .ID}}checked{{end}}>
-            <span>{{.Name}} {{if .CollectionType}}({{.CollectionType}}){{end}}</span>
-          </label>
-          {{end}}
-        </div>
-      {{else}}
-        <p class="muted small">Could not load Jellyfin libraries right now (check server connectivity or re-authenticate below).</p>
-      {{end}}
+      <p class="muted small">Library access is derived automatically from this user's permissions on Jellyfin.</p>
     </div>
 
     <div class="form-actions">

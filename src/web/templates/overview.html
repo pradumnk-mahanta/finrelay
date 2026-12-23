@@ -28,7 +28,7 @@
 
 <section class="card" data-sessions-poll="5000">
   <div class="card-head">
-    <h2>Active Proxied Playback Sessions</h2>
+    <h2>Active Playback Sessions</h2>
     <span class="muted small" id="session-count">{{len .Sessions}} active</span>
   </div>
   <div class="table-wrap">
@@ -37,6 +37,7 @@
         <tr>
           <th>User</th>
           <th>Title</th>
+          <th>Mode</th>
           <th>Progress</th>
           <th>Elapsed</th>
           <th>Status</th>
@@ -48,11 +49,16 @@
           <tr>
             <td>{{.DisplayName}}</td>
             <td>{{.Title}}</td>
+            <td><span class="badge {{if eq .DeliveryMode "proxied"}}ok{{else}}info{{end}}">{{.DeliveryMode}}</span></td>
             <td>{{printf "%.1f" .ProgressPercent}}%</td>
             <td>{{.ElapsedSeconds}}s</td>
             <td>
               {{if .InGraceWindow}}
                 <span class="badge warn">Grace Window</span>
+              {{else if .IsPaused}}
+                <span class="badge warn">Paused</span>
+              {{else if eq .Source "watch_state"}}
+                <span class="badge ok">Playing</span>
               {{else}}
                 <span class="badge ok">Streaming ({{.ActiveConnections}})</span>
               {{end}}
@@ -61,7 +67,7 @@
           {{end}}
         {{else}}
           <tr>
-            <td colspan="5" class="muted center">No active proxied playback sessions.</td>
+            <td colspan="6" class="muted center">No active playback sessions.</td>
           </tr>
         {{end}}
       </tbody>
