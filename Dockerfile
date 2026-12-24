@@ -2,7 +2,7 @@
 
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
 
-ARG VERSION=0.1.0-dev
+ARG VERSION=""
 ARG TARGETOS
 ARG TARGETARCH
 WORKDIR /src
@@ -11,7 +11,8 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/finrelay .
+RUN if [ -n "$VERSION" ]; then LDFLAGS="-s -w -X main.version=${VERSION}"; else LDFLAGS="-s -w"; fi \
+    && CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="$LDFLAGS" -o /out/finrelay .
 
 FROM alpine:3.21
 

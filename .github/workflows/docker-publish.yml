@@ -4,11 +4,14 @@ on:
   push:
     branches:
       - main
+    tags:
+      - 'v*'
   workflow_dispatch:
 
+# Serialize runs per ref so concurrent merges to main never race while bumping VERSION.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -37,9 +40,90 @@ jobs:
       - name: Test
         run: go test -race ./...
 
+  version:
+    name: Resolve & Bump Version
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+      minor_version: ${{ steps.bump.outputs.minor_version }}
+      sha: ${{ steps.bump.outputs.sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Compute and update VERSION
+        id: bump
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          read_semver() {
+            local raw
+            raw="$(tr -d '[:space:]' < "$1")"
+            if [[ ! "$raw" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Invalid VERSION format '$raw' (expected MAJOR.MINOR.PATCH)" >&2
+              exit 1
+            fi
+            echo "$raw"
+          }
+
+          semver_gt() {
+            local a="$1" b="$2"
+            local a1 a2 a3 b1 b2 b3
+            IFS=. read -r a1 a2 a3 <<< "$a"
+            IFS=. read -r b1 b2 b3 <<< "$b"
+            if (( a1 != b1 )); then (( a1 > b1 )); return; fi
+            if (( a2 != b2 )); then (( a2 > b2 )); return; fi
+            (( a3 > b3 ))
+          }
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          BUILD_SHA="${GITHUB_SHA}"
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_VER="${GITHUB_REF#refs/tags/v}"
+            if [[ ! "$TAG_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "Tag '$GITHUB_REF' is not a strict vMAJOR.MINOR.PATCH tag" >&2
+              exit 1
+            fi
+            NEW_VER="$TAG_VER"
+
+            # Sync VERSION on main when the tag is newer so future main merges increment from it.
+            git fetch origin main
+            git checkout -B main origin/main
+            MAIN_VER="$(read_semver VERSION)"
+            if semver_gt "$TAG_VER" "$MAIN_VER"; then
+              printf '%s\n' "$TAG_VER" > VERSION
+              git add VERSION
+              git commit -m "chore: sync version to ${TAG_VER} [skip ci]"
+              git push origin HEAD:main
+            fi
+          elif [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
+            CUR_VER="$(read_semver VERSION)"
+            IFS=. read -r MAJOR MINOR PATCH <<< "$CUR_VER"
+            NEW_VER="${MAJOR}.${MINOR}.$((PATCH + 1))"
+            printf '%s\n' "$NEW_VER" > VERSION
+            git add VERSION
+            git commit -m "chore: bump version to ${NEW_VER} [skip ci]"
+            git push origin HEAD:main
+            BUILD_SHA="$(git rev-parse HEAD)"
+          else
+            NEW_VER="$(read_semver VERSION)"
+          fi
+
+          IFS=. read -r OUT_MAJOR OUT_MINOR _ <<< "$NEW_VER"
+          echo "version=${NEW_VER}" >> "$GITHUB_OUTPUT"
+          echo "minor_version=${OUT_MAJOR}.${OUT_MINOR}" >> "$GITHUB_OUTPUT"
+          echo "sha=${BUILD_SHA}" >> "$GITHUB_OUTPUT"
+
   docker:
     name: Build & Push Image
-    needs: test
+    needs: [test, version]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -47,6 +131,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.version.outputs.sha }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -55,7 +141,6 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
@@ -68,22 +153,21 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
+            type=raw,value=${{ needs.version.outputs.version }}
+            type=raw,value=${{ needs.version.outputs.minor_version }}
             type=ref,event=branch
-            type=ref,event=pr
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
             type=sha,prefix=sha-
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            VERSION=${{ steps.meta.outputs.version }}
+            VERSION=${{ needs.version.outputs.version }}
           cache-from: type=gha
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
+          cache-to: type=gha,mode=max

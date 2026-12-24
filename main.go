@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -21,8 +23,21 @@ import (
 	"github.com/pradumnk-mahanta/finrelay/src/store"
 )
 
+//go:embed VERSION
+var embeddedVersion string
+
 // version can be overridden at build time via -ldflags "-X main.version=...".
-var version = "0.1.0-dev"
+var version string
+
+func resolvedVersion() string {
+	if v := strings.TrimSpace(version); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(embeddedVersion); v != "" {
+		return v
+	}
+	return "0.1.0-dev"
+}
 
 func main() {
 	if err := run(); err != nil {
@@ -44,7 +59,8 @@ func run() error {
 	}))
 	slog.SetDefault(logger)
 
-	logger.Info("starting finrelay", "version", version, "config", cfg)
+	appVersion := resolvedVersion()
+	logger.Info("starting finrelay", "version", appVersion, "config", cfg)
 
 	cipher, err := crypto.LoadOrCreateMasterKey(cfg.SecretKey, cfg.MasterKeyPath())
 	if err != nil {
@@ -72,7 +88,7 @@ func run() error {
 		return fmt.Errorf("bootstrap admin account: %w", err)
 	}
 
-	jfClient := jellyfin.NewClient(version, nil)
+	jfClient := jellyfin.NewClient(appVersion, nil)
 	idResolver := resolver.New(jfClient, resolver.DefaultCacheTTL)
 	onUnauthorized := func(uctx context.Context, userID string) {
 		idResolver.InvalidateUser(userID)
@@ -99,9 +115,9 @@ func run() error {
 		OnUnauthorized: onUnauthorized,
 		Logger:         logger,
 	})
-	proxySvc := proxy.NewService(version, nil, tracker, onUnauthorized, logger)
+	proxySvc := proxy.NewService(appVersion, nil, tracker, onUnauthorized, logger)
 
-	deliverySrv := server.NewDeliveryServer(cfg, st, jfClient, idResolver, tracker, proxySvc, logger, version)
+	deliverySrv := server.NewDeliveryServer(cfg, st, jfClient, idResolver, tracker, proxySvc, logger, appVersion)
 	adminSrv, err := server.NewAdminServer(server.AdminDeps{
 		Config:   cfg,
 		Store:    st,
@@ -110,7 +126,7 @@ func run() error {
 		Tracker:  tracker,
 		LogLevel: &logLevel,
 		Logger:   logger,
-		Version:  version,
+		Version:  appVersion,
 	})
 	if err != nil {
 		return fmt.Errorf("build admin server: %w", err)
