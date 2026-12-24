@@ -99,7 +99,7 @@ func TestWatchStatePushLifecycleDirectAndDedupe(t *testing.T) {
 	mux := NewDeliveryMux(st, jfClient, res, tr, nil, logger, "0.1.0-test")
 
 	postEvent := func(path, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/"+user.ManifestToken+path, bytes.NewBufferString(body))
+		req := httptest.NewRequest(http.MethodPost, "/"+user.DirectManifestToken+path, bytes.NewBufferString(body))
 		req.Header.Set("Content-Type", "application/json")
 		rr := httptest.NewRecorder()
 		mux.ServeHTTP(rr, req)

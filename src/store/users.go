@@ -49,7 +49,9 @@ type UpdateUserInput struct {
 const userSelectColumns = `
 	id, server_id, display_name, jellyfin_username, jellyfin_user_id,
 	jellyfin_access_token_enc, jellyfin_device_id, auth_status,
-	manifest_token_enc, manifest_token_hash, delivery_mode,
+	manifest_token_enc, manifest_token_hash,
+	direct_manifest_token_enc, direct_manifest_token_hash,
+	delivery_mode,
 	delivery_base_url_override, direct_jellyfin_url_override,
 	show_catalog, enable_search, enable_subtitles, enable_images,
 	allowed_library_ids, stream_name_prefix, enabled,
@@ -70,6 +72,9 @@ func (s *Store) CreateUser(ctx context.Context, in CreateUserInput) (*User, erro
 	}
 	if in.JellyfinAccessToken == "" {
 		return nil, errors.New("jellyfin_access_token must not be empty")
+	}
+	if in.DeliveryMode == "" {
+		in.DeliveryMode = DeliveryModeProxied
 	}
 	if in.DeliveryMode == "" {
 		in.DeliveryMode = DeliveryModeProxied
@@ -107,6 +112,12 @@ func (s *Store) CreateUser(ctx context.Context, in CreateUserInput) (*User, erro
 	}
 	manifestTokenHash := crypto.HashToken(manifestToken)
 
+	directManifestToken, err := crypto.GenerateManifestToken()
+	if err != nil {
+		return nil, err
+	}
+	directManifestTokenHash := crypto.HashToken(directManifestToken)
+
 	jfTokenEnc, err := s.cipher.Encrypt(in.JellyfinAccessToken)
 	if err != nil {
 		return nil, fmt.Errorf("encrypt jellyfin access token: %w", err)
@@ -114,6 +125,10 @@ func (s *Store) CreateUser(ctx context.Context, in CreateUserInput) (*User, erro
 	manifestTokenEnc, err := s.cipher.Encrypt(manifestToken)
 	if err != nil {
 		return nil, fmt.Errorf("encrypt manifest token: %w", err)
+	}
+	directManifestTokenEnc, err := s.cipher.Encrypt(directManifestToken)
+	if err != nil {
+		return nil, fmt.Errorf("encrypt direct manifest token: %w", err)
 	}
 
 	now := time.Now().UTC()
@@ -123,15 +138,19 @@ func (s *Store) CreateUser(ctx context.Context, in CreateUserInput) (*User, erro
 		`INSERT INTO users (
 			id, server_id, display_name, jellyfin_username, jellyfin_user_id,
 			jellyfin_access_token_enc, jellyfin_device_id, auth_status,
-			manifest_token_enc, manifest_token_hash, delivery_mode,
+			manifest_token_enc, manifest_token_hash,
+			direct_manifest_token_enc, direct_manifest_token_hash,
+			delivery_mode,
 			delivery_base_url_override, direct_jellyfin_url_override,
 			show_catalog, enable_search, enable_subtitles, enable_images,
 			allowed_library_ids, stream_name_prefix, enabled,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, in.ServerID, displayName, strings.TrimSpace(in.JellyfinUsername), strings.TrimSpace(in.JellyfinUserID),
 		jfTokenEnc, deviceID, string(AuthStatusActive),
-		manifestTokenEnc, manifestTokenHash, string(in.DeliveryMode),
+		manifestTokenEnc, manifestTokenHash,
+		directManifestTokenEnc, directManifestTokenHash,
+		string(in.DeliveryMode),
 		nullString(deliveryOverride), nullString(directOverride),
 		boolToInt(in.ShowCatalog), boolToInt(in.EnableSearch), boolToInt(in.EnableSubtitles), boolToInt(in.EnableImages),
 		string(libsJSON), nullString(in.StreamNamePrefix), boolToInt(in.Enabled),
@@ -157,6 +176,8 @@ func (s *Store) CreateUser(ctx context.Context, in CreateUserInput) (*User, erro
 		AuthStatus:                AuthStatusActive,
 		ManifestToken:             manifestToken,
 		ManifestTokenHash:         manifestTokenHash,
+		DirectManifestToken:       directManifestToken,
+		DirectManifestTokenHash:   directManifestTokenHash,
 		DeliveryMode:              in.DeliveryMode,
 		DeliveryBaseURLOverride:   deliveryOverride,
 		DirectJellyfinURLOverride: directOverride,
@@ -179,23 +200,45 @@ func (s *Store) GetUser(ctx context.Context, id string) (*User, error) {
 	))
 }
 
-// GetUserByManifestToken resolves an enabled user by raw manifest token.
+// GetUserByManifestToken resolves an enabled user by raw primary or direct manifest token.
 // Unknown or disabled tokens fail closed with ErrNotFound.
 func (s *Store) GetUserByManifestToken(ctx context.Context, rawToken string) (*User, error) {
+	u, _, _, err := s.ResolveManifestToken(ctx, rawToken)
+	return u, err
+}
+
+// ResolveManifestToken resolves an enabled user by raw manifest token and returns the
+// delivery mode strictly bound to that token. viaDirectAlias is true only when matched
+// against the optional secondary direct_manifest_token (never the primary token).
+func (s *Store) ResolveManifestToken(ctx context.Context, rawToken string) (*User, DeliveryMode, bool, error) {
 	if rawToken == "" {
-		return nil, ErrNotFound
+		return nil, "", false, ErrNotFound
 	}
 	hash := crypto.HashToken(rawToken)
 	u, err := s.scanAndDecryptUser(s.db.QueryRowContext(ctx,
 		`SELECT `+userSelectColumns+` FROM users WHERE manifest_token_hash = ? AND enabled = 1`, hash,
 	))
+	if err == nil {
+		if !crypto.ConstantTimeEqualHash(u.ManifestTokenHash, hash) {
+			return nil, "", false, ErrNotFound
+		}
+		// Primary manifest token is strictly bound to Proxied mode.
+		return u, DeliveryModeProxied, false, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return nil, "", false, err
+	}
+
+	u, err = s.scanAndDecryptUser(s.db.QueryRowContext(ctx,
+		`SELECT `+userSelectColumns+` FROM users WHERE direct_manifest_token_hash = ? AND enabled = 1`, hash,
+	))
 	if err != nil {
-		return nil, err
+		return nil, "", false, err
 	}
-	if !crypto.ConstantTimeEqualHash(u.ManifestTokenHash, hash) {
-		return nil, ErrNotFound
+	if !crypto.ConstantTimeEqualHash(u.DirectManifestTokenHash, hash) {
+		return nil, "", false, ErrNotFound
 	}
-	return u, nil
+	return u, DeliveryModeDirect, true, nil
 }
 
 // ListUsers returns all users ordered by creation time.
@@ -227,6 +270,9 @@ func (s *Store) UpdateUser(ctx context.Context, id string, in UpdateUserInput) (
 	displayName := strings.TrimSpace(in.DisplayName)
 	if displayName == "" {
 		return nil, errors.New("display_name must not be empty")
+	}
+	if in.DeliveryMode == "" {
+		in.DeliveryMode = DeliveryModeProxied
 	}
 	if !in.DeliveryMode.Valid() {
 		return nil, fmt.Errorf("invalid delivery_mode %q", in.DeliveryMode)
@@ -359,6 +405,88 @@ func (s *Store) RotateUserManifestToken(ctx context.Context, id string) (string,
 	return newToken, nil
 }
 
+// RotateUserDirectManifestToken rotates the user's independent Direct-mode manifest token.
+// It never alters the primary Proxied manifest token.
+func (s *Store) RotateUserDirectManifestToken(ctx context.Context, id string) (string, error) {
+	newToken, err := crypto.GenerateManifestToken()
+	if err != nil {
+		return "", err
+	}
+	enc, err := s.cipher.Encrypt(newToken)
+	if err != nil {
+		return "", fmt.Errorf("encrypt direct manifest token: %w", err)
+	}
+	hash := crypto.HashToken(newToken)
+
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE users SET direct_manifest_token_enc = ?, direct_manifest_token_hash = ?, updated_at = ? WHERE id = ?`,
+		enc, hash, formatTime(time.Now().UTC()), id,
+	)
+	if err != nil {
+		return "", fmt.Errorf("rotate user direct manifest token: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return "", fmt.Errorf("rotate user direct manifest token rows: %w", err)
+	}
+	if n == 0 {
+		return "", ErrNotFound
+	}
+	return newToken, nil
+}
+
+// DisableUserDirectManifestToken revokes and removes the user's optional Direct-mode manifest token
+// without affecting the primary manifest token.
+func (s *Store) DisableUserDirectManifestToken(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE users SET direct_manifest_token_enc = NULL, direct_manifest_token_hash = NULL, updated_at = ? WHERE id = ?`,
+		formatTime(time.Now().UTC()), id,
+	)
+	if err != nil {
+		return fmt.Errorf("disable user direct manifest token: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("disable user direct manifest token rows: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ensureDirectManifestTokens generates an encrypted Direct manifest token for any
+// pre-existing user row created before dual manifest tokens were introduced.
+func (s *Store) ensureDirectManifestTokens(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id FROM users WHERE direct_manifest_token_hash IS NULL OR direct_manifest_token_hash = '' OR direct_manifest_token_enc IS NULL OR direct_manifest_token_enc = ''`,
+	)
+	if err != nil {
+		return fmt.Errorf("query users missing direct manifest token: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan user id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate users missing direct manifest token: %w", err)
+	}
+	_ = rows.Close()
+
+	for _, id := range ids {
+		if _, err := s.RotateUserDirectManifestToken(ctx, id); err != nil {
+			return fmt.Errorf("backfill direct token for user %s: %w", id, err)
+		}
+	}
+	return nil
+}
+
 // TouchUserLastSeen records the timestamp of the user's most recent delivery activity.
 func (s *Store) TouchUserLastSeen(ctx context.Context, id string, seenAt time.Time) error {
 	_, err := s.db.ExecContext(ctx,
@@ -390,6 +518,7 @@ func (s *Store) DeleteUser(ctx context.Context, id string) error {
 func (s *Store) scanAndDecryptUser(row rowScanner) (*User, error) {
 	var u User
 	var jfTokenEnc, manifestTokenEnc string
+	var directTokenEnc, directTokenHash sql.NullString
 	var authStatus, deliveryMode, libsJSON string
 	var deliveryOverride, directOverride, streamPrefix, lastSeenStr sql.NullString
 	var showCatalog, enableSearch, enableSubtitles, enableImages, enabled int
@@ -398,7 +527,9 @@ func (s *Store) scanAndDecryptUser(row rowScanner) (*User, error) {
 	err := row.Scan(
 		&u.ID, &u.ServerID, &u.DisplayName, &u.JellyfinUsername, &u.JellyfinUserID,
 		&jfTokenEnc, &u.JellyfinDeviceID, &authStatus,
-		&manifestTokenEnc, &u.ManifestTokenHash, &deliveryMode,
+		&manifestTokenEnc, &u.ManifestTokenHash,
+		&directTokenEnc, &directTokenHash,
+		&deliveryMode,
 		&deliveryOverride, &directOverride,
 		&showCatalog, &enableSearch, &enableSubtitles, &enableImages,
 		&libsJSON, &streamPrefix, &enabled,
@@ -436,6 +567,13 @@ func (s *Store) scanAndDecryptUser(row rowScanner) (*User, error) {
 	u.ManifestToken, err = s.cipher.Decrypt(manifestTokenEnc)
 	if err != nil {
 		return nil, fmt.Errorf("decrypt manifest token for user %s: %w", u.ID, err)
+	}
+	if directTokenEnc.Valid && directTokenEnc.String != "" && directTokenHash.Valid && directTokenHash.String != "" {
+		u.DirectManifestToken, err = s.cipher.Decrypt(directTokenEnc.String)
+		if err != nil {
+			return nil, fmt.Errorf("decrypt direct manifest token for user %s: %w", u.ID, err)
+		}
+		u.DirectManifestTokenHash = directTokenHash.String
 	}
 
 	if lastSeenStr.Valid && lastSeenStr.String != "" {

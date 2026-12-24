@@ -96,7 +96,7 @@ func NewDeliveryMux(
 	withUser := func(handler func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			token := r.PathValue("token")
-			user, err := st.GetUserByManifestToken(r.Context(), token)
+			user, effectiveMode, viaDirectAlias, err := st.ResolveManifestToken(r.Context(), token)
 			if errors.Is(err, store.ErrNotFound) {
 				writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 				return
@@ -110,6 +110,11 @@ func NewDeliveryMux(
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "jellyfin authentication expired"})
 				return
 			}
+			// Keep secondary Direct tokens strictly scoped away from /proxy/* endpoints.
+			if viaDirectAlias && strings.HasPrefix(r.URL.Path, "/"+token+"/proxy/") {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+				return
+			}
 			srv, err := st.GetServer(r.Context(), user.ServerID)
 			if err != nil {
 				logger.Error("lookup jellyfin server for user", "user_id", user.ID, "server_id", user.ServerID, "error", err)
@@ -121,7 +126,9 @@ func NewDeliveryMux(
 					logger.Warn("touch user last_seen_at", "user_id", user.ID, "error", err)
 				}
 			}
-			handler(w, r, user, srv)
+			reqUser := *user
+			reqUser.DeliveryMode = effectiveMode
+			handler(w, r, &reqUser, srv)
 		}
 	}
 

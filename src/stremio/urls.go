@@ -11,7 +11,7 @@ import (
 )
 
 // ResolveDeliveryBaseURL chooses the base URL used to construct /proxy/... links in Proxied Mode:
-// global Public Delivery URL setting > sanitized X-Forwarded-* / request Host headers.
+// global Delivery URL setting > sanitized X-Forwarded-* / request Host headers.
 func ResolveDeliveryBaseURL(r *http.Request, _ *store.User, globalDefault string) string {
 	if strings.TrimSpace(globalDefault) != "" {
 		return strings.TrimRight(strings.TrimSpace(globalDefault), "/")

@@ -75,7 +75,13 @@ func Open(ctx context.Context, dbPath string, cipher *crypto.Cipher) (*Store, er
 		_ = os.Chmod(dbPath, 0o600)
 	}
 
-	return &Store{db: db, cipher: cipher}, nil
+	st := &Store{db: db, cipher: cipher}
+	if err := st.ensureDirectManifestTokens(ctx); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("backfill direct manifest tokens: %w", err)
+	}
+
+	return st, nil
 }
 
 // Close closes the underlying SQLite connection.

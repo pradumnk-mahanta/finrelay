@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -189,8 +191,9 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 	}
 	var userDTO adminUserDTO
 	_ = json.Unmarshal(userRec.Body.Bytes(), &userDTO)
-	if !strings.HasPrefix(userDTO.ManifestURL, "http://127.0.0.1:7000/") {
-		t.Fatalf("unexpected default manifest URL: %s", userDTO.ManifestURL)
+	expectedDefaultBase := "http://" + net.JoinHostPort(defaultDeliveryHost(), strconv.Itoa(7000)) + "/"
+	if !strings.HasPrefix(userDTO.ManifestURL, expectedDefaultBase) {
+		t.Fatalf("unexpected default manifest URL: %s (want prefix %s)", userDTO.ManifestURL, expectedDefaultBase)
 	}
 
 	// 6. Library override route removed; built-in lookup tester rewrites host port to delivery :7000.
@@ -225,13 +228,42 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 		t.Fatalf("new token on delivery = %d, want 200", dNew.Code)
 	}
 
+	// 7b. Optional Direct manifest token enables, renders, and disables independently.
+	dirRec := apiDo(http.MethodPost, "/api/users/"+userDTO.ID+"/direct-token", "", true)
+	if dirRec.Code != http.StatusOK {
+		t.Fatalf("enable direct token = (%d, %s)", dirRec.Code, dirRec.Body.String())
+	}
+	var dirDTO adminUserDTO
+	_ = json.Unmarshal(dirRec.Body.Bytes(), &dirDTO)
+	if dirDTO.DirectManifestURL == "" || dirDTO.DirectManifestURL == dirDTO.ManifestURL {
+		t.Fatalf("expected distinct direct_manifest_url, got %+v", dirDTO)
+	}
+	uWithDir, _ := st.GetUser(ctx, userDTO.ID)
+	dAlias := httptest.NewRecorder()
+	deliveryMux.ServeHTTP(dAlias, httptest.NewRequest(http.MethodGet, "/"+uWithDir.DirectManifestToken+"/manifest.json", nil))
+	if dAlias.Code != http.StatusOK {
+		t.Fatalf("direct alias manifest = %d, want 200", dAlias.Code)
+	}
+	dirDel := apiDo(http.MethodDelete, "/api/users/"+userDTO.ID+"/direct-token", "", true)
+	if dirDel.Code != http.StatusOK {
+		t.Fatalf("disable direct token = (%d, %s)", dirDel.Code, dirDel.Body.String())
+	}
+	if userDTO.DirectManifestURL == "" || userDTO.DirectManifestURL == userDTO.ManifestURL {
+		t.Fatalf("expected both distinct manifest_url and direct_manifest_url on create: %+v", userDTO)
+	}
+	dAliasGone := httptest.NewRecorder()
+	deliveryMux.ServeHTTP(dAliasGone, httptest.NewRequest(http.MethodGet, "/"+uWithDir.DirectManifestToken+"/manifest.json", nil))
+	if dAliasGone.Code != http.StatusNotFound {
+		t.Fatalf("disabled direct alias manifest = %d, want 404", dAliasGone.Code)
+	}
+
 	// 8. Re-authenticate + Global settings update live log level.
 	reauthRec := apiDo(http.MethodPost, "/api/users/"+userDTO.ID+"/reauth", `{"jellyfin_username":"alice","jellyfin_password":"jf-secret-pw"}`, true)
 	if reauthRec.Code != http.StatusOK {
 		t.Fatalf("reauth = (%d, %s)", reauthRec.Code, reauthRec.Body.String())
 	}
 	setRec := apiDo(http.MethodPut, "/api/settings",
-		`{"default_delivery_mode":"direct","default_delivery_base_url":"https://fr.example.com","playback_heartbeat_seconds":15,"playback_stop_grace_seconds":20,"log_level":"debug"}`,
+		`{"default_delivery_base_url":"https://fr.example.com","playback_heartbeat_seconds":15,"playback_stop_grace_seconds":20,"log_level":"debug"}`,
 		true,
 	)
 	if setRec.Code != http.StatusOK || logLevel.Level() != slog.LevelDebug {
@@ -248,7 +280,7 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 			t.Errorf("GET %s = %d, want 200", page, rr.Code)
 		}
 		body := rr.Body.String()
-		for _, forbidden := range []string{"allowed_library_ids", "delivery_base_url_override", "direct_jellyfin_url_override", "Use FINRELAY_LOG_LEVEL env", "internal_url", "public_url"} {
+		for _, forbidden := range []string{"allowed_library_ids", "delivery_base_url_override", "direct_jellyfin_url_override", "Use FINRELAY_LOG_LEVEL env", "internal_url", "public_url", "default_delivery_mode", `name="delivery_mode"`} {
 			if strings.Contains(body, forbidden) {
 				t.Errorf("GET %s should not contain %q", page, forbidden)
 			}
@@ -256,23 +288,23 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 		if page == "/servers" && (!strings.Contains(body, "Server Name") || !strings.Contains(body, "Server URL")) {
 			t.Errorf("GET /servers missing Server Name / Server URL labels")
 		}
-		if page == "/users" && strings.Contains(body, "Public Manifest URL") {
-			t.Errorf("GET /users should display a single Manifest URL box")
+		if (page == "/users" || strings.HasSuffix(page, "/edit")) && (!strings.Contains(body, "Manifest Proxied") || !strings.Contains(body, "Manifest Direct")) {
+			t.Errorf("GET %s missing Manifest Proxied / Manifest Direct labels", page)
 		}
 		if (page == "/users" || strings.HasSuffix(page, "/edit")) && !strings.Contains(body, "SSL certificate") {
 			t.Errorf("GET %s missing SSL certificate info for images", page)
 		}
-		if page == "/settings" && (!strings.Contains(body, "Public Delivery URL") || !strings.Contains(body, "Log Level")) {
+		if page == "/settings" && (strings.Contains(body, "Public Delivery URL") || !strings.Contains(body, "Delivery URL") || !strings.Contains(body, "Log Level")) {
 			t.Errorf("GET /settings missing expected labels")
 		}
 	}
 
-	// Verify Manifest URL reflects Public Delivery URL once configured in settings.
+	// Verify Manifest URL reflects Delivery URL once configured in settings.
 	updatedUserRec := apiDo(http.MethodGet, "/api/users/"+userDTO.ID, "", false)
 	var updatedDTO adminUserDTO
 	_ = json.Unmarshal(updatedUserRec.Body.Bytes(), &updatedDTO)
 	if !strings.HasPrefix(updatedDTO.ManifestURL, "https://fr.example.com/") {
-		t.Fatalf("expected ManifestURL using Public Delivery URL, got %q", updatedDTO.ManifestURL)
+		t.Fatalf("expected ManifestURL using Delivery URL, got %q", updatedDTO.ManifestURL)
 	}
 
 	// 10. Rate limiter returns 429 after repeated failed login attempts.

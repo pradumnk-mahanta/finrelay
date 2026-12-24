@@ -59,8 +59,8 @@ func TestMigrationsIdempotent(t *testing.T) {
 	if err := st2.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
-	if count != 3 {
-		t.Fatalf("schema_migrations count = %d, want 3", count)
+	if count != 4 {
+		t.Fatalf("schema_migrations count = %d, want 4", count)
 	}
 
 	// Verify upgrading a v2 database with internal_url/public_url preserves existing server rows.
@@ -336,7 +336,35 @@ func TestUsersEncryptionIsolationAndTokenRotation(t *testing.T) {
 		t.Fatalf("new token should resolve alice, got (%v, %v)", u, err)
 	}
 
-	// Disabling a user must fail closed on manifest token lookup.
+	// Secondary Direct manifest token resolves independently with DeliveryModeDirect.
+	directToken, err := st.RotateUserDirectManifestToken(ctx, alice.ID)
+	if err != nil {
+		t.Fatalf("RotateUserDirectManifestToken: %v", err)
+	}
+	if directToken == newToken {
+		t.Fatalf("direct token must differ from primary token")
+	}
+	if u, mode, viaDirect, err := st.ResolveManifestToken(ctx, newToken); err != nil || u.ID != alice.ID || mode != DeliveryModeProxied || viaDirect {
+		t.Fatalf("primary ResolveManifestToken = (%v, %s, %v, %v)", u, mode, viaDirect, err)
+	}
+	if u, mode, viaDirect, err := st.ResolveManifestToken(ctx, directToken); err != nil || u.ID != alice.ID || mode != DeliveryModeDirect || !viaDirect {
+		t.Fatalf("direct ResolveManifestToken = (%v, %s, %v, %v)", u, mode, viaDirect, err)
+	}
+	if err := st.DisableUserDirectManifestToken(ctx, alice.ID); err != nil {
+		t.Fatalf("DisableUserDirectManifestToken: %v", err)
+	}
+	if _, _, _, err := st.ResolveManifestToken(ctx, directToken); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("disabled direct token should fail closed, got %v", err)
+	}
+	if _, _, _, err := st.ResolveManifestToken(ctx, newToken); err != nil {
+		t.Fatalf("primary token must remain valid after disabling direct token: %v", err)
+	}
+	directToken, err = st.RotateUserDirectManifestToken(ctx, alice.ID)
+	if err != nil {
+		t.Fatalf("re-enable direct token: %v", err)
+	}
+
+	// Disabling a user must fail closed on both primary and direct manifest tokens.
 	if _, err := st.UpdateUser(ctx, alice.ID, UpdateUserInput{
 		DisplayName:     "Alice Updated",
 		DeliveryMode:    DeliveryModeProxied,
@@ -349,6 +377,21 @@ func TestUsersEncryptionIsolationAndTokenRotation(t *testing.T) {
 	}
 	if _, err := st.GetUserByManifestToken(ctx, newToken); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("disabled user token should fail closed, got err=%v", err)
+	}
+	if _, err := st.GetUserByManifestToken(ctx, directToken); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("disabled user direct token should fail closed, got err=%v", err)
+	}
+
+	// Re-opening a DB with a user missing direct_manifest_token backfills it automatically.
+	if err := st.DisableUserDirectManifestToken(ctx, bob.ID); err != nil {
+		t.Fatalf("clear bob direct token: %v", err)
+	}
+	if err := st.ensureDirectManifestTokens(ctx); err != nil {
+		t.Fatalf("ensureDirectManifestTokens: %v", err)
+	}
+	bobBackfilled, err := st.GetUser(ctx, bob.ID)
+	if err != nil || bobBackfilled.DirectManifestToken == "" || bobBackfilled.DirectManifestToken == bobBackfilled.ManifestToken {
+		t.Fatalf("expected backfilled direct manifest token on bob, got %+v (err=%v)", bobBackfilled, err)
 	}
 
 	// Auth status transition and re-auth token update.
