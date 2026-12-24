@@ -21,8 +21,9 @@ type pageData struct {
 	CSRFToken    string
 	Flash        string
 	Error        string
-	DeliveryPort int
-	AdminPort    int
+	DeliveryPort        int
+	DefaultDeliveryHost string
+	AdminPort           int
 
 	// Overview
 	DBStatus    string
@@ -56,7 +57,9 @@ var flashMessages = map[string]string{
 	"server_deleted": "Jellyfin server deleted.",
 	"user_created":   "User authenticated and manifest URL created.",
 	"user_saved":     "User settings saved.",
-	"token_rotated":  "Manifest token rotated. The previous URL is now invalid.",
+	"token_rotated":         "Proxied manifest token rotated. The previous URL is now invalid.",
+	"direct_token_rotated":  "Direct manifest token rotated. The previous URL is now invalid.",
+	"direct_token_disabled": "Direct manifest URL disabled. It now returns 404.",
 	"user_reauthed":  "Jellyfin credentials refreshed.",
 	"user_deleted":   "User deleted.",
 	"settings_saved": "Global settings saved.",
@@ -82,8 +85,9 @@ func (a *adminApp) basePageData(r *http.Request, title, nav string) pageData {
 		CSRFToken:    currentCSRFFromCtx(r.Context()),
 		Flash:        flashMessages[r.URL.Query().Get("msg")],
 		Error:        errorMessages[r.URL.Query().Get("err")],
-		DeliveryPort: a.deliveryPort(),
-		AdminPort:    a.adminPort(),
+		DeliveryPort:        a.deliveryPort(),
+		DefaultDeliveryHost: defaultDeliveryHost(),
+		AdminPort:           a.adminPort(),
 	}
 	if acc := currentAdminFromCtx(r.Context()); acc != nil {
 		d.AdminUser = acc.Username
@@ -344,23 +348,19 @@ func (a *adminApp) handleUserFormCreate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	mode := store.DeliveryMode(r.PostFormValue("delivery_mode"))
-	if !mode.Valid() {
-		mode = store.DeliveryModeProxied
-	}
 	_, err = a.st.CreateUser(ctx, store.CreateUserInput{
-		ServerID:                  srv.ID,
-		DisplayName:               displayName,
-		JellyfinUsername:          auth.Username,
-		JellyfinUserID:            auth.UserID,
-		JellyfinAccessToken:       auth.AccessToken,
-		DeliveryMode:              mode,
-		ShowCatalog:               r.PostFormValue("show_catalog") == "on",
-		EnableSearch:              r.PostFormValue("enable_search") == "on",
-		EnableSubtitles:           r.PostFormValue("enable_subtitles") == "on",
-		EnableImages:              r.PostFormValue("enable_images") == "on",
-		StreamNamePrefix:          r.PostFormValue("stream_name_prefix"),
-		Enabled:                   true,
+		ServerID:            srv.ID,
+		DisplayName:         displayName,
+		JellyfinUsername:    auth.Username,
+		JellyfinUserID:      auth.UserID,
+		JellyfinAccessToken: auth.AccessToken,
+		DeliveryMode:        store.DeliveryModeProxied,
+		ShowCatalog:         r.PostFormValue("show_catalog") == "on",
+		EnableSearch:        r.PostFormValue("enable_search") == "on",
+		EnableSubtitles:     r.PostFormValue("enable_subtitles") == "on",
+		EnableImages:        r.PostFormValue("enable_images") == "on",
+		StreamNamePrefix:    r.PostFormValue("stream_name_prefix"),
+		Enabled:             true,
 	})
 	if err != nil {
 		http.Redirect(w, r, "/users?err=user_invalid", http.StatusSeeOther)
@@ -395,13 +395,9 @@ func (a *adminApp) handleUserEditPage(w http.ResponseWriter, r *http.Request) {
 func (a *adminApp) handleUserFormUpdate(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	id := r.PathValue("id")
-	mode := store.DeliveryMode(r.PostFormValue("delivery_mode"))
-	if !mode.Valid() {
-		mode = store.DeliveryModeProxied
-	}
 	_, err := a.st.UpdateUser(r.Context(), id, store.UpdateUserInput{
 		DisplayName:               r.PostFormValue("display_name"),
-		DeliveryMode:              mode,
+		DeliveryMode:              store.DeliveryModeProxied,
 		DeliveryBaseURLOverride:   "",
 		DirectJellyfinURLOverride: "",
 		ShowCatalog:               r.PostFormValue("show_catalog") == "on",
@@ -428,6 +424,26 @@ func (a *adminApp) handleUserFormRotate(w http.ResponseWriter, r *http.Request) 
 	}
 	a.res.InvalidateUser(id)
 	http.Redirect(w, r, "/users/"+id+"/edit?msg=token_rotated", http.StatusSeeOther)
+}
+
+func (a *adminApp) handleUserFormDirectRotate(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := a.st.RotateUserDirectManifestToken(r.Context(), id); err != nil {
+		http.Redirect(w, r, "/users?err=user_invalid", http.StatusSeeOther)
+		return
+	}
+	a.res.InvalidateUser(id)
+	http.Redirect(w, r, "/users/"+id+"/edit?msg=direct_token_rotated", http.StatusSeeOther)
+}
+
+func (a *adminApp) handleUserFormDirectDisable(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := a.st.DisableUserDirectManifestToken(r.Context(), id); err != nil {
+		http.Redirect(w, r, "/users?err=user_invalid", http.StatusSeeOther)
+		return
+	}
+	a.res.InvalidateUser(id)
+	http.Redirect(w, r, "/users/"+id+"/edit?msg=direct_token_disabled", http.StatusSeeOther)
 }
 
 func (a *adminApp) handleUserFormReauth(w http.ResponseWriter, r *http.Request) {
@@ -488,7 +504,6 @@ func (a *adminApp) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 
 func (a *adminApp) handleSettingsFormSubmit(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
-	mode := store.DeliveryMode(r.PostFormValue("default_delivery_mode"))
 	hb, err1 := strconv.Atoi(r.PostFormValue("playback_heartbeat_seconds"))
 	grace, err2 := strconv.Atoi(r.PostFormValue("playback_stop_grace_seconds"))
 	if err1 != nil || err2 != nil {
@@ -496,7 +511,7 @@ func (a *adminApp) handleSettingsFormSubmit(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	in := store.AppSettings{
-		DefaultDeliveryMode:     mode,
+		DefaultDeliveryMode:     store.DeliveryModeProxied,
 		DefaultDeliveryBaseURL:  r.PostFormValue("default_delivery_base_url"),
 		PlaybackHeartbeatSecond: hb,
 		PlaybackStopGraceSecond: grace,

@@ -33,13 +33,6 @@
       <input type="password" name="jellyfin_password" required autocomplete="new-password">
     </label>
     <label class="field">
-      <span>Delivery Mode</span>
-      <select name="delivery_mode">
-        <option value="proxied" {{if eq .DefaultMode "proxied"}}selected{{end}}>Proxied (Full playback logging &amp; hidden credentials)</option>
-        <option value="direct" {{if eq .DefaultMode "direct"}}selected{{end}}>Direct (Streams straight from Jellyfin)</option>
-      </select>
-    </label>
-    <label class="field">
       <span>Stream Name Prefix (optional)</span>
       <input type="text" name="stream_name_prefix" placeholder="FinRelay">
     </label>
@@ -68,7 +61,6 @@
       <div class="card-head">
         <div class="row">
           <h3>{{.DisplayName}}</h3>
-          <span class="badge {{if eq .DeliveryMode "proxied"}}ok{{else}}info{{end}}">{{.DeliveryMode}}</span>
           {{if eq .AuthStatus "expired"}}
             <span class="badge err">Re-auth Required</span>
           {{else if eq .AuthStatus "error"}}
@@ -90,10 +82,17 @@
       </div>
       <p class="muted small">Jellyfin: {{.JellyfinUsername}} on {{.ServerName}} • Device: <code>{{.JellyfinDeviceID}}</code></p>
       <div class="url-box">
-        <span class="label">Manifest URL</span>
+        <span class="label">Manifest Proxied</span>
         <div class="url-row">
           <input type="text" readonly value="{{.ManifestURL}}" id="manifest-{{.ID}}">
           <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#manifest-{{.ID}}">Copy</button>
+        </div>
+      </div>
+      <div class="url-box">
+        <span class="label">Manifest Direct</span>
+        <div class="url-row">
+          <input type="text" readonly value="{{.DirectManifestURL}}" id="direct-manifest-{{.ID}}">
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#direct-manifest-{{.ID}}">Copy</button>
         </div>
       </div>
     </div>

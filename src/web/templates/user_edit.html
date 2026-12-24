@@ -8,26 +8,48 @@
 </div>
 
 <section class="card">
-  <h2>Manifest URL</h2>
+  <h2>Manifests</h2>
   <div class="url-box">
-    <span class="label">Manifest URL</span>
+    <span class="label">Manifest Proxied</span>
     <div class="url-row">
       <input type="text" readonly value="{{.EditUser.ManifestURL}}" id="edit-manifest">
       <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#edit-manifest">Copy</button>
     </div>
+    <p class="hint mt-sm">Hides Jellyfin credentials, proxies streams/subtitles/images through FinRelay, and reports Jellyfin playback.</p>
   </div>
-  <form method="post" action="/users/{{.EditUser.ID}}/rotate-token" class="form-actions form-actions-end mt" data-confirm="Rotate manifest token? The previous URL will immediately return 404.">
+  <form method="post" action="/users/{{.EditUser.ID}}/rotate-token" class="form-actions form-actions-end mt" data-confirm="Rotate Manifest Proxied token? The previous URL will immediately return 404.">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-    <button type="submit" class="btn btn-primary btn-uniform">Rotate Manifest Token</button>
+    <button type="submit" class="btn btn-primary btn-uniform">Rotate Proxied Token</button>
   </form>
+
+  <div class="url-box mt">
+    <span class="label">Manifest Direct</span>
+    {{if .EditUser.DirectManifestURL}}
+    <div class="url-row">
+      <input type="text" readonly value="{{.EditUser.DirectManifestURL}}" id="edit-direct-manifest">
+      <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#edit-direct-manifest">Copy</button>
+    </div>
+    <p class="hint mt-sm">Returns direct Jellyfin URLs (for local LAN playback via AIOStreams Variants with Built-in Proxy off). Cannot access <code>/proxy/*</code> endpoints.</p>
+    <form method="post" action="/users/{{.EditUser.ID}}/direct-token/rotate" class="form-actions form-actions-end mt" data-confirm="Rotate Manifest Direct token? The previous URL will immediately return 404.">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <button type="submit" class="btn btn-primary btn-uniform">Rotate Direct Token</button>
+    </form>
+    {{else}}
+    <p class="hint">Generate a Direct manifest token for this user.</p>
+    <form method="post" action="/users/{{.EditUser.ID}}/direct-token/rotate" class="form-actions form-actions-end mt">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <button type="submit" class="btn btn-primary btn-uniform">Generate Direct Token</button>
+    </form>
+    {{end}}
+  </div>
 </section>
 
 <section class="card">
   <form method="post" action="/users/{{.EditUser.ID}}/update">
     <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
     <div class="card-head">
-      <h2>Delivery &amp; Catalog Settings</h2>
-      <label class="toggle" title="Enable or disable this user's manifest">
+      <h2>Catalog &amp; Feature Settings</h2>
+      <label class="toggle" title="Enable or disable this user's manifests">
         <input type="checkbox" name="enabled" {{if .EditUser.Enabled}}checked{{end}}>
         <span class="toggle-slider"></span>
         <span class="toggle-label">Enabled</span>
@@ -37,14 +59,6 @@
       <label class="field">
         <span>Display Name</span>
         <input type="text" name="display_name" value="{{.EditUser.DisplayName}}" required>
-      </label>
-      <label class="field">
-        <span>Delivery Mode</span>
-        <select name="delivery_mode">
-          <option value="proxied" {{if eq .EditUser.DeliveryMode "proxied"}}selected{{end}}>Proxied — Full playback logging &amp; private credentials</option>
-          <option value="direct" {{if eq .EditUser.DeliveryMode "direct"}}selected{{end}}>Direct — Zero proxy bandwidth (direct Jellyfin URLs)</option>
-        </select>
-        <span class="hint">In Direct Mode, media bytes bypass FinRelay; use AIOStreams Watch State for tracking.</span>
       </label>
       <label class="field">
         <span>Stream Name Prefix (optional)</span>

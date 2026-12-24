@@ -117,7 +117,7 @@ Because AIOStreams can either **proxy streams itself** (e.g., via StremThru / Me
 | Setting | Scope | Purpose | Example |
 | :--- | :--- | :--- | :--- |
 | `jellyfin_servers.url` | Jellyfin Server | Single server URL (HTTP or HTTPS) used by FinRelay for API/proxy calls and by **Direct Mode** links handed to clients | `http://jellyfin:8096` or `https://jf.example.com` |
-| `default_delivery_base_url` | Global Setting (optional) | Used in **Proxied Mode** to build `/proxy/...` URLs and Manifest URLs. Defaults to deriving proxy links from `X-Forwarded-Proto` / `Host` if unset (and `http://127.0.0.1:<deliveryPort>` in Dashboard). | `http://finrelay:7000` or `https://finrelay.example.com` |
+| `default_delivery_base_url` | Global Setting (optional) | Used for Manifest URLs and `/proxy/...` links. Defaults to deriving proxy links from `X-Forwarded-Proto` / `Host` if unset (and `http://<hostname>:<deliveryPort>` in Dashboard, matching `hostname:` in Compose). | `http://finrelay:7000` or `https://finrelay.example.com` |
 
 Deriving the default base URL from the incoming request (`X-Forwarded-Proto` / `Host`) when `delivery_base_url` is empty means Docker-internal AIOStreams calls (`http://finrelay:7000/{token}/stream/...`) automatically receive `http://finrelay:7000/{token}/proxy/...` URLs out of the box, while still allowing explicit overrides!
 
@@ -145,6 +145,7 @@ Deriving the default base URL from the incoming request (`X-Forwarded-Proto` / `
    - `auth_status` (`active`, `expired`, `error`)
    - `manifest_token_enc` (encrypted raw manifest token so admin can view/copy the install URL, or stored alongside `manifest_token_hash` SHA-256 for constant-time indexed lookup on every delivery request!)
    - `manifest_token_hash` (unique indexed SHA-256 hex digest for fast delivery lookup)
+   - `direct_manifest_token_enc` / `direct_manifest_token_hash` (unique indexed token auto-generated for every user and backfilled on startup, bound strictly to **Direct Mode**, independently rotatable, blocked from `/proxy/*`, and returning `.direct` / `(Direct)` manifest identity so AIOStreams Variants can install **Manifest Proxied** and **Manifest Direct** side by side)
    - `delivery_mode` (`proxied` | `direct`)
    - `delivery_base_url_override` (nullable — override for this user if needed)
    - `direct_jellyfin_url_override` (nullable — override Direct Mode Jellyfin URL for this user)

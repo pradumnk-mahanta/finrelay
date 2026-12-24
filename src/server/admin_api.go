@@ -454,6 +454,52 @@ func (a *adminApp) handleAPIUserRotateToken(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, a.toUserDTO(*u, srvNames[u.ServerID], globalBase))
 }
 
+func (a *adminApp) handleAPIUserDirectTokenRotate(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if _, err := a.st.RotateUserDirectManifestToken(ctx, id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "user not found"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to rotate direct token"})
+		return
+	}
+	a.res.InvalidateUser(id)
+	u, err := a.st.GetUser(ctx, id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to reload user"})
+		return
+	}
+	srvNames := a.serverNameMap(ctx)
+	globalBase, _ := a.st.GetSetting(ctx, store.SettingDefaultDeliveryBaseURL)
+	a.logger.Info("rotated user direct manifest token", "user_id", id)
+	writeJSON(w, http.StatusOK, a.toUserDTO(*u, srvNames[u.ServerID], globalBase))
+}
+
+func (a *adminApp) handleAPIUserDirectTokenDisable(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if err := a.st.DisableUserDirectManifestToken(ctx, id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "user not found"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to disable direct token"})
+		return
+	}
+	a.res.InvalidateUser(id)
+	u, err := a.st.GetUser(ctx, id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to reload user"})
+		return
+	}
+	srvNames := a.serverNameMap(ctx)
+	globalBase, _ := a.st.GetSetting(ctx, store.SettingDefaultDeliveryBaseURL)
+	a.logger.Info("disabled user direct manifest token", "user_id", id)
+	writeJSON(w, http.StatusOK, a.toUserDTO(*u, srvNames[u.ServerID], globalBase))
+}
+
 func (a *adminApp) handleAPIUserReauth(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		JellyfinUsername string `json:"jellyfin_username"`
@@ -556,16 +602,19 @@ func (a *adminApp) handleAPIUserLookup(w http.ResponseWriter, r *http.Request) {
 	}
 	lookupReq.Host = host
 
-	// Capture exact Stremio JSON output from the shared handlers without duplicating formatting logic.
+	// Capture exact Stremio JSON output from the shared handlers (using Proxied mode so
+	// the tester never leaks Jellyfin access tokens).
+	lookupUser := *u
+	lookupUser.DeliveryMode = store.DeliveryModeProxied
 	streamRec := httptest.NewRecorder()
-	a.stremioSvc.ServeStream(streamRec, lookupReq, u, srv, mediaType, rawID)
+	a.stremioSvc.ServeStream(streamRec, lookupReq, &lookupUser, srv, mediaType, rawID)
 	if streamRec.Code == http.StatusUnauthorized {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "jellyfin authentication expired"})
 		return
 	}
 
 	subsRec := httptest.NewRecorder()
-	a.stremioSvc.ServeSubtitles(subsRec, lookupReq, u, srv, mediaType, rawID)
+	a.stremioSvc.ServeSubtitles(subsRec, lookupReq, &lookupUser, srv, mediaType, rawID)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"type":      mediaType,
@@ -589,6 +638,9 @@ func (a *adminApp) handleAPISettingsUpdate(w http.ResponseWriter, r *http.Reques
 	if err := decodeJSONBody(r, &in); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 		return
+	}
+	if in.DefaultDeliveryMode == "" {
+		in.DefaultDeliveryMode = store.DeliveryModeProxied
 	}
 	if err := a.st.UpdateAppSettings(r.Context(), in); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})

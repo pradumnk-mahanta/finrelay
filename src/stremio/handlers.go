@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pradumnk-mahanta/finrelay/src/crypto"
 	"github.com/pradumnk-mahanta/finrelay/src/jellyfin"
 	"github.com/pradumnk-mahanta/finrelay/src/playback"
 	"github.com/pradumnk-mahanta/finrelay/src/resolver"
@@ -151,6 +152,13 @@ func (s *Service) ServeManifest(w http.ResponseWriter, r *http.Request, user *st
 		}
 	}
 	manifest := s.BuildManifest(user, srv, views)
+	// Distinguish the secondary Direct manifest so AIOStreams/Stremio can install both side by side.
+	if user.DirectManifestTokenHash != "" {
+		if rawToken := r.PathValue("token"); rawToken != "" && crypto.ConstantTimeEqualHash(user.DirectManifestTokenHash, crypto.HashToken(rawToken)) {
+			manifest.ID += ".direct"
+			manifest.Name += " (Direct)"
+		}
+	}
 	if deliveryBase, _ := s.baseURLs(r, user, srv); strings.HasPrefix(strings.ToLower(deliveryBase), "https://") {
 		manifest.Logo = deliveryBase + "/logo.png"
 	}

@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -161,6 +164,8 @@ func NewAdminMux(deps AdminDeps) (http.Handler, error) {
 	mux.HandleFunc("PUT /api/users/{id}", app.requireAuth(true, app.handleAPIUserUpdate))
 	mux.HandleFunc("DELETE /api/users/{id}", app.requireAuth(true, app.handleAPIUserDelete))
 	mux.HandleFunc("POST /api/users/{id}/rotate-token", app.requireAuth(true, app.handleAPIUserRotateToken))
+	mux.HandleFunc("POST /api/users/{id}/direct-token", app.requireAuth(true, app.handleAPIUserDirectTokenRotate))
+	mux.HandleFunc("DELETE /api/users/{id}/direct-token", app.requireAuth(true, app.handleAPIUserDirectTokenDisable))
 	mux.HandleFunc("POST /api/users/{id}/reauth", app.requireAuth(true, app.handleAPIUserReauth))
 	mux.HandleFunc("POST /api/users/{id}/lookup", app.requireAuth(true, app.handleAPIUserLookup))
 
@@ -181,6 +186,8 @@ func NewAdminMux(deps AdminDeps) (http.Handler, error) {
 	mux.HandleFunc("GET /users/{id}/edit", app.requireAuth(false, app.handleUserEditPage))
 	mux.HandleFunc("POST /users/{id}/update", app.requireAuth(false, app.handleUserFormUpdate))
 	mux.HandleFunc("POST /users/{id}/rotate-token", app.requireAuth(false, app.handleUserFormRotate))
+	mux.HandleFunc("POST /users/{id}/direct-token/rotate", app.requireAuth(false, app.handleUserFormDirectRotate))
+	mux.HandleFunc("POST /users/{id}/direct-token/disable", app.requireAuth(false, app.handleUserFormDirectDisable))
 	mux.HandleFunc("POST /users/{id}/reauth", app.requireAuth(false, app.handleUserFormReauth))
 	mux.HandleFunc("POST /users/{id}/delete", app.requireAuth(false, app.handleUserFormDelete))
 
@@ -405,34 +412,50 @@ type adminUserDTO struct {
 	EnableImages     bool               `json:"enable_images"`
 	StreamNamePrefix string             `json:"stream_name_prefix,omitempty"`
 	Enabled          bool               `json:"enabled"`
-	LastSeenAt       *time.Time         `json:"last_seen_at,omitempty"`
-	ManifestURL      string             `json:"manifest_url"`
+	LastSeenAt        *time.Time         `json:"last_seen_at,omitempty"`
+	ManifestURL       string             `json:"manifest_url"`
+	DirectManifestURL string             `json:"direct_manifest_url,omitempty"`
+}
+
+func defaultDeliveryHost() string {
+	if h, err := os.Hostname(); err == nil {
+		h = strings.TrimSpace(h)
+		if h != "" && !strings.ContainsAny(h, "/\\@ \t\r\n?#") {
+			return h
+		}
+	}
+	return "127.0.0.1"
 }
 
 func (a *adminApp) toUserDTO(u store.User, srvName string, globalDeliveryBase string) adminUserDTO {
 	base := strings.TrimRight(strings.TrimSpace(globalDeliveryBase), "/")
 	if base == "" {
-		base = fmt.Sprintf("http://127.0.0.1:%d", a.deliveryPort())
+		base = "http://" + net.JoinHostPort(defaultDeliveryHost(), strconv.Itoa(a.deliveryPort()))
 	}
 	manifestURL := fmt.Sprintf("%s/%s/manifest.json", base, u.ManifestToken)
+	directManifestURL := ""
+	if u.DirectManifestToken != "" {
+		directManifestURL = fmt.Sprintf("%s/%s/manifest.json", base, u.DirectManifestToken)
+	}
 	return adminUserDTO{
-		ID:               u.ID,
-		ServerID:         u.ServerID,
-		ServerName:       srvName,
-		DisplayName:      u.DisplayName,
-		JellyfinUsername: u.JellyfinUsername,
-		JellyfinUserID:   u.JellyfinUserID,
-		JellyfinDeviceID: u.JellyfinDeviceID,
-		AuthStatus:       u.AuthStatus,
-		DeliveryMode:     u.DeliveryMode,
-		ShowCatalog:      u.ShowCatalog,
-		EnableSearch:     u.EnableSearch,
-		EnableSubtitles:  u.EnableSubtitles,
-		EnableImages:     u.EnableImages,
-		StreamNamePrefix: u.StreamNamePrefix,
-		Enabled:          u.Enabled,
-		LastSeenAt:       u.LastSeenAt,
-		ManifestURL:      manifestURL,
+		ID:                u.ID,
+		ServerID:          u.ServerID,
+		ServerName:        srvName,
+		DisplayName:       u.DisplayName,
+		JellyfinUsername:  u.JellyfinUsername,
+		JellyfinUserID:    u.JellyfinUserID,
+		JellyfinDeviceID:  u.JellyfinDeviceID,
+		AuthStatus:        u.AuthStatus,
+		DeliveryMode:      u.DeliveryMode,
+		ShowCatalog:       u.ShowCatalog,
+		EnableSearch:      u.EnableSearch,
+		EnableSubtitles:   u.EnableSubtitles,
+		EnableImages:      u.EnableImages,
+		StreamNamePrefix:  u.StreamNamePrefix,
+		Enabled:           u.Enabled,
+		LastSeenAt:        u.LastSeenAt,
+		ManifestURL:       manifestURL,
+		DirectManifestURL: directManifestURL,
 	}
 }
 

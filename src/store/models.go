@@ -81,6 +81,8 @@ type User struct {
 	AuthStatus                AuthStatus   `json:"auth_status"`
 	ManifestToken             string       `json:"-"`
 	ManifestTokenHash         string       `json:"-"`
+	DirectManifestToken       string       `json:"-"`
+	DirectManifestTokenHash   string       `json:"-"`
 	DeliveryMode              DeliveryMode `json:"delivery_mode"`
 	DeliveryBaseURLOverride   string       `json:"delivery_base_url_override,omitempty"`
 	DirectJellyfinURLOverride string       `json:"direct_jellyfin_url_override,omitempty"`

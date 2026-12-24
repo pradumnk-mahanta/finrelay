@@ -104,18 +104,19 @@ curl http://localhost:7000/health
 2. Keep the Admin Dashboard (`7001`) bound to `127.0.0.1`, LAN, or VPN — never expose it publicly alongside the delivery port.
 3. Open `http://localhost:7001` and complete first-run setup (or set `FINRELAY_ADMIN_USER` / `FINRELAY_ADMIN_PASSWORD`).
 4. Under **Servers**, add Jellyfin with **Server Name** and **Server URL** (HTTP or HTTPS, e.g., `http://jellyfin:8096` or `https://jf.example.com`). Click **Test Connection**.
-5. Under **Users**, authenticate each user with their Jellyfin username/password (passwords are discarded immediately; only AES-256-GCM encrypted `AccessToken`s are stored). Choose **Proxied** (recommended for playback logging and private credentials) or **Direct**.
-6. Copy the user's **Manifest URL** (`http://127.0.0.1:7000/{token}/manifest.json` by default, or based on **Public Delivery URL** in **Settings**) and add it under **Custom Addons** in AIOStreams. Use **Configure & Test → Lookup Tester** to inspect the exact Stremio stream/subtitle JSON.
+5. Under **Users**, authenticate each user with their Jellyfin username/password (passwords are discarded immediately; only AES-256-GCM encrypted `AccessToken`s are stored).
+6. Copy the user's **Manifest Proxied** (`http://<hostname>:7000/{proxiedToken}/manifest.json` by default — full playback logging and private credentials) or **Manifest Direct** (`http://<hostname>:7000/{directToken}/manifest.json` — direct Jellyfin links, e.g., for local LAN AIOStreams Variants) and add it under **Custom Addons** in AIOStreams. Use **Configure & Test → Lookup Tester** to inspect the exact Stremio stream/subtitle JSON.
 
 ### Reverse Proxy & Public URLs
-- If Stremio clients reach FinRelay directly through Caddy, Traefik, or Nginx, forward `X-Forwarded-Proto` and `X-Forwarded-Host` (or explicitly set **Public Delivery URL** in **Settings**).
-- **Images & SSL:** Serving images to HTTPS clients (such as AIOStreams or Stremio web) requires the image-serving URL — FinRelay's **Public Delivery URL** in **Proxied Mode**, or your Jellyfin **Server URL** in **Direct Mode** — to be behind an SSL certificate (HTTPS). If **Enable Images** is disabled, item detail views can use AIOStreams' metadata provider while catalog home-screen cards omit FinRelay posters.
+- If Stremio clients reach FinRelay directly through Caddy, Traefik, or Nginx, forward `X-Forwarded-Proto` and `X-Forwarded-Host` (or explicitly set **Delivery URL** in **Settings**).
+- **Images & SSL:** Serving images to HTTPS clients (such as AIOStreams or Stremio web) requires the image-serving URL — FinRelay's **Delivery URL** for **Manifest Proxied**, or your Jellyfin **Server URL** for **Manifest Direct** — to be behind an SSL certificate (HTTPS). If **Enable Images** is disabled, item detail views can use AIOStreams' metadata provider while catalog home-screen cards omit FinRelay posters.
+- **Dual Manifests (AIOStreams Variants):** Every user automatically gets independent, rotatable **Manifest Proxied** and **Manifest Direct** tokens sharing one Jellyfin account. The Direct token cannot call `/proxy/*` routes, and the Proxied token cannot switch to Direct Mode.
 - Ensure your reverse proxy routes only port `7000` publicly and leaves buffering disabled on `/proxy/stream/` paths so seeking and `Range` streaming stay instantaneous.
 
 ### Troubleshooting
 - **Playback not showing in Jellyfin "Now Playing":** Use either **Proxied** mode (byte-stream tracking, activates after 256 KiB or 2s) or enable **Watch State** on the FinRelay addon inside AIOStreams (works in both **Direct** and **Proxied** modes via `watch_state` v2 push events when `WATCH_STATE_REPORT_ENABLED` is enabled in AIOStreams). Note that plain Stremio clients outside AIOStreams' reporting path only trigger tracking in **Proxied** mode.
 - **`401` / "Re-auth Required" badge:** Jellyfin revoked that user's token or device. Open **Users → Configure & Test → Re-authenticate Jellyfin** to issue a fresh token.
-- **Permission denied on `./data` bind mount:** The container runs as non-root UID/GID `10001`. Either use a named Docker volume (`finrelay_data:/data`) or run `chown -R 10001:10001 ./data`.
+- **Permission denied on `./data` bind mount:** The container defaults to non-root UID/GID `10001`. Either use a named Docker volume (`finrelay_data:/data`), set `PUID`/`PGID` for Compose's `user: "${PUID:-10001}:${PGID:-10001}"` (e.g., `1000:1000`), or run `chown -R 10001:10001 ./data`.
 - **Docker shutdown stops before Jellyfin marks Stopped:** Keep `stop_grace_period: 20s` in Compose so FinRelay's 15s shutdown hook can flush active `Stopped` reports.
 
 ---

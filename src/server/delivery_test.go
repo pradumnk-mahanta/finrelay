@@ -273,15 +273,15 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 		t.Fatalf("encoded '&' search failed: %+v", searchCat)
 	}
 
-	// Bob has ShowCatalog=false: empty home catalog, non-empty search with direct Jellyfin image URL.
+	// Bob has ShowCatalog=false: empty home catalog, non-empty search with direct Jellyfin image URL on Manifest Direct.
 	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+bob.ManifestToken+"/catalog/movie/finrelay-movies.json", nil))
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+bob.DirectManifestToken+"/catalog/movie/finrelay-movies.json", nil))
 	_ = json.Unmarshal(rec.Body.Bytes(), &searchCat)
 	if len(searchCat.Metas) != 0 {
 		t.Fatalf("bob home catalog should be empty: %+v", searchCat)
 	}
 	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+bob.ManifestToken+"/catalog/movie/finrelay-movies/search=toy.json", nil))
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+bob.DirectManifestToken+"/catalog/movie/finrelay-movies/search=toy.json", nil))
 	_ = json.Unmarshal(rec.Body.Bytes(), &searchCat)
 	if len(searchCat.Metas) != 1 || !strings.HasPrefix(searchCat.Metas[0].Poster, mockJF.URL+"/Items/jf-toy/Images/Primary") {
 		t.Fatalf("bob search expected direct JF image URL: %+v", searchCat)
@@ -335,9 +335,9 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 		t.Fatalf("unexpected stream hints/desc: %+v", aliceStreams.Streams)
 	}
 
-	// Direct mode stream for Bob via TVDb episode ID (%3A encoded).
+	// Direct mode stream for Bob via Manifest Direct and TVDb episode ID (%3A encoded).
 	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+bob.ManifestToken+"/stream/series/tvdb%3A81189%3A1%3A1.json", nil))
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+bob.DirectManifestToken+"/stream/series/tvdb%3A81189%3A1%3A1.json", nil))
 	var bobStreams stremio.StreamResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &bobStreams)
 	if len(bobStreams.Streams) != 2 {
@@ -431,6 +431,52 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+newAliceToken+"/manifest.json", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("rotated new token = %d, want 200", rec.Code)
+	}
+
+	// 6b. Dual manifest tokens: primary Proxied token cannot downgrade via ?mode=direct,
+	// and secondary Direct token emits Direct URLs while rejecting /proxy/* routes.
+	aliceDirectToken, err := st.RotateUserDirectManifestToken(ctx, alice.ID)
+	if err != nil {
+		t.Fatalf("RotateUserDirectManifestToken: %v", err)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+newAliceToken+"/stream/movie/jf:jf-matrix.json?mode=direct", nil))
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "alice-jf-token") || !strings.Contains(rec.Body.String(), "/proxy/stream/jf-matrix/") {
+		t.Fatalf("primary proxied token must ignore ?mode=direct: (%d, %s)", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+aliceDirectToken+"/manifest.json", nil))
+	var directManifest stremio.Manifest
+	if err := json.Unmarshal(rec.Body.Bytes(), &directManifest); err != nil {
+		t.Fatalf("decode direct alias manifest: %v", err)
+	}
+	if directManifest.ID != aliceManifest.ID+".direct" || directManifest.Name != "FinRelay · Home (Direct)" {
+		t.Fatalf("unexpected direct alias manifest identity: %+v", directManifest)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+aliceDirectToken+"/stream/movie/jf:jf-matrix.json", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), mockJF.URL+"/Videos/jf-matrix/stream?") || !strings.Contains(rec.Body.String(), "api_key=alice-jf-token") {
+		t.Fatalf("direct alias token should emit Direct stream URLs: (%d, %s)", rec.Code, rec.Body.String())
+	}
+	for _, proxyPath := range []string{"/proxy/stream/jf-matrix/ms-4k", "/proxy/subtitles/jf-matrix/ms-4k/2.srt", "/proxy/image/jf-matrix/Primary"} {
+		rec = httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+aliceDirectToken+proxyPath, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("direct alias token %s = %d, want 404", proxyPath, rec.Code)
+		}
+	}
+	if err := st.DisableUserDirectManifestToken(ctx, alice.ID); err != nil {
+		t.Fatalf("DisableUserDirectManifestToken: %v", err)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+aliceDirectToken+"/manifest.json", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("disabled direct alias token = %d, want 404", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+newAliceToken+"/manifest.json", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("primary token should stay valid after disabling direct token, got %d", rec.Code)
 	}
 
 	// 7. Jellyfin 401 marks user expired and fails closed without retrying Jellyfin.
