@@ -20,6 +20,61 @@ func (s *Store) CountAdminAccounts(ctx context.Context) (int, error) {
 	return count, nil
 }
 
+// CreateFirstAdminAccount atomically creates the initial admin account only when no
+// admin account exists yet. If an admin already exists, it returns ErrConflict.
+func (s *Store) CreateFirstAdminAccount(ctx context.Context, username, passwordHash string) (*AdminAccount, error) {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return nil, errors.New("admin username must not be empty")
+	}
+	if passwordHash == "" {
+		return nil, errors.New("admin password hash must not be empty")
+	}
+
+	id, err := crypto.NewUUID()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	nowStr := formatTime(now)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin create first admin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM admin_accounts`).Scan(&count); err != nil {
+		return nil, fmt.Errorf("count admin accounts: %w", err)
+	}
+	if count > 0 {
+		return nil, fmt.Errorf("admin account already configured: %w", ErrConflict)
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO admin_accounts (id, username, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		id, username, passwordHash, nowStr, nowStr,
+	); err != nil {
+		if isUniqueConstraintErr(err) {
+			return nil, fmt.Errorf("admin username %q already exists: %w", username, ErrConflict)
+		}
+		return nil, fmt.Errorf("create first admin account: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit create first admin tx: %w", err)
+	}
+
+	return &AdminAccount{
+		ID:           id,
+		Username:     username,
+		PasswordHash: passwordHash,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}, nil
+}
+
 // CreateAdminAccount inserts a new admin account with a pre-hashed argon2id password hash.
 func (s *Store) CreateAdminAccount(ctx context.Context, username, passwordHash string) (*AdminAccount, error) {
 	username = strings.TrimSpace(username)
@@ -173,6 +228,14 @@ func (s *Store) DeleteAdminSession(ctx context.Context, rawToken string) error {
 	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM admin_sessions WHERE token_hash = ?`, crypto.HashToken(rawToken)); err != nil {
 		return fmt.Errorf("delete admin session: %w", err)
+	}
+	return nil
+}
+
+// DeleteAdminSessionsByAdminID revokes all active sessions belonging to adminID.
+func (s *Store) DeleteAdminSessionsByAdminID(ctx context.Context, adminID string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM admin_sessions WHERE admin_id = ?`, adminID); err != nil {
+		return fmt.Errorf("delete admin sessions: %w", err)
 	}
 	return nil
 }

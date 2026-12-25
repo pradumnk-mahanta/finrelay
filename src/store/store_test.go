@@ -382,16 +382,78 @@ func TestUsersEncryptionIsolationAndTokenRotation(t *testing.T) {
 		t.Fatalf("disabled user direct token should fail closed, got err=%v", err)
 	}
 
-	// Re-opening a DB with a user missing direct_manifest_token backfills it automatically.
+	// Explicit user ID drives DeviceID consistently; empty ID auto-generates one.
+	customUser, err := st.CreateUser(ctx, CreateUserInput{
+		ID:                  "11111111-2222-3333-4444-555555555555",
+		ServerID:            srv.ID,
+		DisplayName:         "Custom",
+		JellyfinUsername:    "custom",
+		JellyfinUserID:      "jf-custom",
+		JellyfinAccessToken: "jf-secret-token-custom",
+		Enabled:             true,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser custom ID: %v", err)
+	}
+	if customUser.ID != "11111111-2222-3333-4444-555555555555" || customUser.JellyfinDeviceID != "finrelay-11111111-2222-3333-4444-555555555555" {
+		t.Fatalf("unexpected custom ID/DeviceID: %+v", customUser)
+	}
+	if _, err := st.CreateUser(ctx, CreateUserInput{
+		ID:                  "bad id/slash",
+		ServerID:            srv.ID,
+		DisplayName:         "Bad",
+		JellyfinUsername:    "bad",
+		JellyfinUserID:      "jf-bad",
+		JellyfinAccessToken: "tok",
+		Enabled:             true,
+	}); err == nil {
+		t.Fatalf("expected error for invalid explicit user ID")
+	}
+
+	// CreateFirstAdminAccount rejects a second admin atomically.
+	hash, _ := crypto.HashPassword("pw-strong-123")
+	firstAdmin, err := st.CreateFirstAdminAccount(ctx, "first-admin", hash)
+	if err != nil {
+		t.Fatalf("CreateFirstAdminAccount: %v", err)
+	}
+	if _, err := st.CreateFirstAdminAccount(ctx, "second-admin", hash); !errors.Is(err, ErrConflict) {
+		t.Fatalf("second CreateFirstAdminAccount err = %v, want ErrConflict", err)
+	}
+	if _, err := st.CreateAdminSession(ctx, firstAdmin.ID, "sess-a", time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("CreateAdminSession: %v", err)
+	}
+	if err := st.DeleteAdminSessionsByAdminID(ctx, firstAdmin.ID); err != nil {
+		t.Fatalf("DeleteAdminSessionsByAdminID: %v", err)
+	}
+	if _, err := st.GetAdminSession(ctx, "sess-a"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected session deleted by DeleteAdminSessionsByAdminID, got %v", err)
+	}
+
+	// Once migration_004 backfill sentinel is set, explicitly disabled Direct tokens stay disabled across restarts.
 	if err := st.DisableUserDirectManifestToken(ctx, bob.ID); err != nil {
 		t.Fatalf("clear bob direct token: %v", err)
 	}
 	if err := st.ensureDirectManifestTokens(ctx); err != nil {
-		t.Fatalf("ensureDirectManifestTokens: %v", err)
+		t.Fatalf("ensureDirectManifestTokens with sentinel: %v", err)
+	}
+	bobStillDisabled, err := st.GetUser(ctx, bob.ID)
+	if err != nil || bobStillDisabled.DirectManifestToken != "" {
+		t.Fatalf("expected bob direct token to remain disabled after restart backfill check, got %q (err=%v)", bobStillDisabled.DirectManifestToken, err)
+	}
+
+	// Clearing the sentinel simulates upgrading a legacy pre-004 DB: backfill runs once and re-sets sentinel.
+	if _, err := st.db.ExecContext(ctx, `DELETE FROM app_settings WHERE key = ?`, SettingDirectTokensBackfilled); err != nil {
+		t.Fatalf("clear backfill sentinel: %v", err)
+	}
+	if err := st.ensureDirectManifestTokens(ctx); err != nil {
+		t.Fatalf("ensureDirectManifestTokens legacy upgrade: %v", err)
 	}
 	bobBackfilled, err := st.GetUser(ctx, bob.ID)
 	if err != nil || bobBackfilled.DirectManifestToken == "" || bobBackfilled.DirectManifestToken == bobBackfilled.ManifestToken {
 		t.Fatalf("expected backfilled direct manifest token on bob, got %+v (err=%v)", bobBackfilled, err)
+	}
+	if val, err := st.GetSetting(ctx, SettingDirectTokensBackfilled); err != nil || val != "1" {
+		t.Fatalf("expected backfill sentinel=1, got (%q, %v)", val, err)
 	}
 
 	// Auth status transition and re-auth token update.
@@ -415,13 +477,14 @@ func TestAppSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetAppSettings defaults: %v", err)
 	}
-	if defaults.DefaultDeliveryMode != DeliveryModeProxied || defaults.PlaybackHeartbeatSecond != 10 || defaults.PlaybackStopGraceSecond != 30 {
+	if defaults.DefaultDeliveryMode != DeliveryModeProxied || defaults.CatalogSort != CatalogSortDateCreated || defaults.PlaybackHeartbeatSecond != 10 || defaults.PlaybackStopGraceSecond != 30 {
 		t.Fatalf("unexpected defaults: %+v", defaults)
 	}
 
 	err = st.UpdateAppSettings(ctx, AppSettings{
 		DefaultDeliveryMode:     DeliveryModeDirect,
 		DefaultDeliveryBaseURL:  "https://finrelay.example.com/",
+		CatalogSort:             CatalogSortReleaseDate,
 		PlaybackHeartbeatSecond: 15,
 		PlaybackStopGraceSecond: 45,
 		LogLevel:                "DEBUG",
@@ -436,10 +499,20 @@ func TestAppSettings(t *testing.T) {
 	}
 	if updated.DefaultDeliveryMode != DeliveryModeDirect ||
 		updated.DefaultDeliveryBaseURL != "https://finrelay.example.com" ||
+		updated.CatalogSort != CatalogSortReleaseDate ||
 		updated.PlaybackHeartbeatSecond != 15 ||
 		updated.PlaybackStopGraceSecond != 45 ||
 		updated.LogLevel != "debug" {
 		t.Fatalf("unexpected updated settings: %+v", updated)
+	}
+
+	if err := st.UpdateAppSettings(ctx, AppSettings{
+		DefaultDeliveryMode:     DeliveryModeProxied,
+		CatalogSort:             "random",
+		PlaybackHeartbeatSecond: 10,
+		PlaybackStopGraceSecond: 30,
+	}); err == nil {
+		t.Fatalf("expected validation error for invalid catalog_sort")
 	}
 
 	if err := st.UpdateAppSettings(ctx, AppSettings{

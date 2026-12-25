@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pradumnk-mahanta/finrelay/src/jellyfin"
@@ -18,9 +19,30 @@ import (
 )
 
 const (
-	copyBufferSize = 64 * 1024 // constant 64 KiB streaming buffer
-	maxIDLength    = 128
+	copyBufferSize    = 64 * 1024 // constant 64 KiB streaming buffer
+	maxDrainBodyBytes = 4096
+	maxIDLength       = 128
 )
+
+var copyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, copyBufferSize)
+		return &b
+	},
+}
+
+func copyWithPool(dst io.Writer, src io.Reader) (int64, error) {
+	bp := copyBufPool.Get().(*[]byte)
+	defer copyBufPool.Put(bp)
+	return io.CopyBuffer(dst, src, *bp)
+}
+
+func drainBody(body io.Reader) {
+	if body == nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, maxDrainBodyBytes))
+}
 
 var allowedSubtitleExts = map[string]string{
 	"srt": "application/x-subrip; charset=utf-8",
@@ -60,7 +82,14 @@ func NewService(
 	if httpClient == nil {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.ResponseHeaderTimeout = 30 * time.Second
-		httpClient = &http.Client{Transport: tr}
+		httpClient = &http.Client{
+			Transport:     tr,
+			CheckRedirect: jellyfin.SameOriginRedirectPolicy(5),
+		}
+	} else if httpClient.CheckRedirect == nil {
+		cloned := *httpClient
+		cloned.CheckRedirect = jellyfin.SameOriginRedirectPolicy(5)
+		httpClient = &cloned
 	}
 	if logger == nil {
 		logger = slog.Default()
@@ -115,6 +144,7 @@ func (s *Service) ServeStream(w http.ResponseWriter, r *http.Request, user *stor
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized {
+		drainBody(resp.Body)
 		s.handleUnauthorized(r.Context(), user.ID)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "jellyfin authentication expired"})
 		return
@@ -133,7 +163,11 @@ func (s *Service) ServeStream(w http.ResponseWriter, r *http.Request, user *stor
 	}
 	w.WriteHeader(resp.StatusCode)
 
-	if r.Method == http.MethodHead || (resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent) {
+	if r.Method == http.MethodHead {
+		return
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		drainBody(resp.Body)
 		return
 	}
 
@@ -153,8 +187,7 @@ func (s *Service) ServeStream(w http.ResponseWriter, r *http.Request, user *stor
 	if handle != nil {
 		dst = &countingWriter{w: w, onWrite: handle.AddBytes}
 	}
-	buf := make([]byte, copyBufferSize)
-	_, _ = io.CopyBuffer(dst, resp.Body, buf)
+	_, _ = copyWithPool(dst, resp.Body)
 }
 
 // ServeSubtitles proxies GET|HEAD /{token}/proxy/subtitles/{itemId}/{mediaSourceId}/{streamIndex}.{ext}.
@@ -208,11 +241,13 @@ func (s *Service) ServeSubtitles(w http.ResponseWriter, r *http.Request, user *s
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized {
+		drainBody(resp.Body)
 		s.handleUnauthorized(r.Context(), user.ID)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "jellyfin authentication expired"})
 		return
 	}
 	if resp.StatusCode >= 400 {
+		drainBody(resp.Body)
 		w.WriteHeader(resp.StatusCode)
 		return
 	}
@@ -225,8 +260,7 @@ func (s *Service) ServeSubtitles(w http.ResponseWriter, r *http.Request, user *s
 	if r.Method == http.MethodHead {
 		return
 	}
-	buf := make([]byte, copyBufferSize)
-	_, _ = io.CopyBuffer(w, resp.Body, buf)
+	_, _ = copyWithPool(w, resp.Body)
 }
 
 // ServeImage proxies GET|HEAD /{token}/proxy/image/{itemId}/{imageType}, stripping
@@ -276,6 +310,7 @@ func (s *Service) ServeImage(w http.ResponseWriter, r *http.Request, user *store
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusUnauthorized {
+		drainBody(resp.Body)
 		s.handleUnauthorized(r.Context(), user.ID)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "jellyfin authentication expired"})
 		return
@@ -292,8 +327,7 @@ func (s *Service) ServeImage(w http.ResponseWriter, r *http.Request, user *store
 	if r.Method == http.MethodHead || resp.StatusCode == http.StatusNotModified {
 		return
 	}
-	buf := make([]byte, copyBufferSize)
-	_, _ = io.CopyBuffer(w, resp.Body, buf)
+	_, _ = copyWithPool(w, resp.Body)
 }
 
 func (s *Service) setAuthHeader(req *http.Request, user *store.User) {

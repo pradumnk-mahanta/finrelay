@@ -24,18 +24,25 @@ func TestResolveDeliveryBaseURLPrecedenceAndSanitization(t *testing.T) {
 
 	req2 := httptest.NewRequest(http.MethodGet, "/tok/manifest.json", nil)
 	req2.Host = "internal:7000"
+	req2.RemoteAddr = "172.18.0.10:54321"
 	req2.Header.Set("X-Forwarded-Proto", "https, http")
 	req2.Header.Set("X-Forwarded-Host", "media.example.com, proxy.local")
-	if got := ResolveDeliveryBaseURL(req2, &store.User{}, ""); got != "https://media.example.com" {
-		t.Errorf("forwarded headers = %q", got)
+	// Without trusted proxy checker, X-Forwarded-* must be ignored (fail closed).
+	if got := ResolveDeliveryBaseURL(req2, &store.User{}, ""); got != "http://internal:7000" {
+		t.Errorf("untrusted forwarded headers should be ignored, got %q", got)
+	}
+	trustProxy := func(addr string) bool { return addr == "172.18.0.10:54321" }
+	if got := ResolveDeliveryBaseURLTrusted(req2, &store.User{}, "", trustProxy); got != "https://media.example.com" {
+		t.Errorf("trusted forwarded headers = %q", got)
 	}
 
-	// Hostile/malformed forwarded headers must be ignored.
+	// Hostile/malformed forwarded headers must be ignored even from a trusted proxy.
 	bad := httptest.NewRequest(http.MethodGet, "/tok/manifest.json", nil)
 	bad.Host = "safe:7000"
+	bad.RemoteAddr = "172.18.0.10:54321"
 	bad.Header.Set("X-Forwarded-Proto", "javascript")
 	bad.Header.Set("X-Forwarded-Host", "evil.com@safe:7000")
-	if got := ResolveDeliveryBaseURL(bad, &store.User{}, ""); got != "http://safe:7000" {
+	if got := ResolveDeliveryBaseURLTrusted(bad, &store.User{}, "", trustProxy); got != "http://safe:7000" {
 		t.Errorf("malformed headers not ignored: %q", got)
 	}
 

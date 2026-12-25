@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,13 +22,14 @@ const (
 // Config holds server-level configuration loaded from FINRELAY_* environment variables.
 // Dynamic runtime settings (Jellyfin servers, users, tokens, delivery modes) live in SQLite.
 type Config struct {
-	DeliveryPort  int
-	AdminPort     int
-	DataDir       string
-	SecretKey     string
-	LogLevel      slog.Level
-	AdminUser     string
-	AdminPassword string
+	DeliveryPort   int
+	AdminPort      int
+	DataDir        string
+	SecretKey      string
+	LogLevel       slog.Level
+	AdminUser      string
+	AdminPassword  string
+	TrustedProxies []netip.Prefix
 }
 
 // DeliveryAddr returns the listen address for the Delivery HTTP server.
@@ -63,7 +66,39 @@ func (c Config) LogValue() slog.Value {
 		slog.String("log_level", c.LogLevel.String()),
 		slog.Bool("secret_key_set", c.SecretKey != ""),
 		slog.Bool("admin_bootstrap_set", c.HasAdminBootstrap()),
+		slog.Int("trusted_proxies_count", len(c.TrustedProxies)),
 	)
+}
+
+// IsTrustedProxy reports whether remoteAddr (host:port or bare IP) falls inside any
+// configured FINRELAY_TRUSTED_PROXIES prefix.
+func (c *Config) IsTrustedProxy(remoteAddr string) bool {
+	if c == nil || len(c.TrustedProxies) == 0 {
+		return false
+	}
+	return IsTrustedProxyAddr(remoteAddr, c.TrustedProxies)
+}
+
+// IsTrustedProxyAddr reports whether addr (host:port or bare IP) matches any prefix in trusted.
+func IsTrustedProxyAddr(addr string, trusted []netip.Prefix) bool {
+	if len(trusted) == 0 {
+		return false
+	}
+	host := strings.TrimSpace(addr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	ip = ip.Unmap()
+	for _, prefix := range trusted {
+		if prefix.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // LoadFromEnv loads and validates configuration from the process environment.
@@ -106,15 +141,51 @@ func Load(getenv func(string) string) (*Config, error) {
 		return nil, fmt.Errorf("FINRELAY_ADMIN_PASSWORD must be at least %d characters", MinAdminPasswordLen)
 	}
 
+	trustedProxies, err := parseTrustedProxies(getenv("FINRELAY_TRUSTED_PROXIES"))
+	if err != nil {
+		return nil, err
+	}
+
 	return &Config{
-		DeliveryPort:  deliveryPort,
-		AdminPort:     adminPort,
-		DataDir:       filepath.Clean(dataDir),
-		SecretKey:     strings.TrimSpace(getenv("FINRELAY_SECRET_KEY")),
-		LogLevel:      logLevel,
-		AdminUser:     adminUser,
-		AdminPassword: adminPassword,
+		DeliveryPort:   deliveryPort,
+		AdminPort:      adminPort,
+		DataDir:        filepath.Clean(dataDir),
+		SecretKey:      strings.TrimSpace(getenv("FINRELAY_SECRET_KEY")),
+		LogLevel:       logLevel,
+		AdminUser:      adminUser,
+		AdminPassword:  adminPassword,
+		TrustedProxies: trustedProxies,
 	}, nil
+}
+
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]netip.Prefix, 0, len(parts))
+	for _, p := range parts {
+		entry := strings.TrimSpace(p)
+		if entry == "" {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			pfx, err := netip.ParsePrefix(entry)
+			if err != nil {
+				return nil, fmt.Errorf("FINRELAY_TRUSTED_PROXIES contains invalid CIDR %q: %w", entry, err)
+			}
+			out = append(out, pfx.Masked())
+			continue
+		}
+		ip, err := netip.ParseAddr(entry)
+		if err != nil {
+			return nil, fmt.Errorf("FINRELAY_TRUSTED_PROXIES contains invalid IP %q: %w", entry, err)
+		}
+		ip = ip.Unmap()
+		out = append(out, netip.PrefixFrom(ip, ip.BitLen()))
+	}
+	return out, nil
 }
 
 func parsePort(name, raw string, fallback int) (int, error) {

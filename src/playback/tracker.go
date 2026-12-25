@@ -18,6 +18,8 @@ const (
 	DefaultHeartbeat       = 10 * time.Second
 	DefaultStopGrace       = 30 * time.Second
 	minOffsetUpdateBytes   = 64 * 1024
+	tailProbeFraction      = 0.90
+	tailProbeMaxBytes      = 2 * 1024 * 1024
 	maxDedupeEntries       = 2048
 	dedupeTTL              = 24 * time.Hour
 	externalSessionMaxIdle = 4 * time.Hour
@@ -118,12 +120,24 @@ type session struct {
 	bytesSent     int64
 	activeConns   int
 	pendingConns  int
-	activated     bool
-	stopped       bool
-	stopGraceEnd  time.Time
-	graceTimer    *time.Timer
-	heartbeatStop chan struct{}
-	startOnce     sync.Once
+	activated      bool
+	stopped        bool
+	startAttempted bool
+	startDone      chan struct{}
+	startDoneOnce  sync.Once
+	stopGraceEnd   time.Time
+	graceTimer     *time.Timer
+	heartbeatStop  chan struct{}
+	startOnce      sync.Once
+}
+
+func (s *session) markStartDone() {
+	if s.startDone == nil {
+		return
+	}
+	s.startDoneOnce.Do(func() {
+		close(s.startDone)
+	})
 }
 
 // NewTracker constructs a playback session coordinator.
@@ -292,6 +306,7 @@ func (t *Tracker) ReportExternalEvent(ctx context.Context, ev ExternalPlaybackEv
 				lastProgress:     now,
 				lastPosTicks:     posTicks,
 				activated:        true,
+				startDone:        make(chan struct{}),
 				heartbeatStop:    make(chan struct{}),
 			}
 			t.sessions[ev.User.ID] = targetSess
@@ -300,7 +315,7 @@ func (t *Tracker) ReportExternalEvent(ctx context.Context, ev ExternalPlaybackEv
 		t.mu.Unlock()
 
 		if prevToStop != nil {
-			t.sendStop(ctx, prevToStop)
+			t.sendStop(ctx, prevToStop, false)
 		}
 		if needStart {
 			targetSess.startOnce.Do(func() {
@@ -312,9 +327,11 @@ func (t *Tracker) ReportExternalEvent(ctx context.Context, ev ExternalPlaybackEv
 			})
 			return nil
 		}
-		// Existing session updated in place: push immediate Progress transition to Jellyfin.
+		// Existing session updated in place: wait for any in-flight start, then push Progress.
+		t.waitForStart(ctx, targetSess)
+		serverURL, targetCreds := t.sessionTarget(targetSess)
 		prog := t.snapshotReport(targetSess)
-		if err := t.jf.ReportPlaybackProgress(ctx, targetSess.serverURL, targetSess.creds, prog); err != nil {
+		if err := t.jf.ReportPlaybackProgress(ctx, serverURL, targetCreds, prog); err != nil {
 			if errors.Is(err, jellyfin.ErrUnauthorized) {
 				t.handleUnauthorized(ctx, targetSess)
 				return err
@@ -350,6 +367,9 @@ func (t *Tracker) ReportExternalEvent(ctx context.Context, ev ExternalPlaybackEv
 		var posTicks int64
 		var playSessionID, mediaSourceID string
 		if stoppedSess != nil {
+			stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			t.waitForStart(stopCtx, stoppedSess)
+			cancel()
 			rep := t.snapshotReport(stoppedSess)
 			posTicks = rep.PositionTicks
 			playSessionID = rep.PlaySessionID
@@ -439,8 +459,11 @@ func (t *Tracker) BeginStream(target StreamTarget) *Handle {
 	var sess *session
 	if existing != nil && !existing.stopped &&
 		existing.itemID == target.ItemID &&
-		existing.mediaSourceID == target.MediaSourceID {
+		(existing.mediaSourceID == target.MediaSourceID || existing.mediaSourceID == "") {
 		sess = existing
+		if sess.mediaSourceID == "" {
+			sess.mediaSourceID = target.MediaSourceID
+		}
 		sess.creds = creds
 		sess.serverURL = target.Server.URL
 		if sess.graceTimer != nil {
@@ -467,6 +490,7 @@ func (t *Tracker) BeginStream(target StreamTarget) *Handle {
 			lastProgress:  now,
 			lastEventAt:   now,
 			pendingConns:  1,
+			startDone:     make(chan struct{}),
 			heartbeatStop: make(chan struct{}),
 		}
 		// Keep previous activated session alive only until this new request actually activates
@@ -503,7 +527,7 @@ func (h *Handle) AddBytes(n int64) {
 	h.mu.Unlock()
 
 	shouldActivate := totalRead >= h.tracker.activationBytes || elapsed >= h.tracker.activationDelay
-	h.tracker.recordProgress(h.sess, rangeStart+totalRead, totalRead, shouldActivate)
+	h.tracker.recordProgress(h.sess, rangeStart, rangeStart+totalRead, totalRead, shouldActivate)
 }
 
 // Close detaches this HTTP request from its playback session and starts the grace-window timer
@@ -523,10 +547,10 @@ func (h *Handle) Close() {
 	h.tracker.detach(h.sess)
 }
 
-func (t *Tracker) recordProgress(sess *session, endByte, reqBytes int64, activate bool) {
+func (t *Tracker) recordProgress(sess *session, rangeStart, endByte, reqBytes int64, activate bool) {
 	var (
-		needStart     bool
-		prevToStop    *session
+		needStart  bool
+		prevToStop *session
 	)
 
 	t.mu.Lock()
@@ -535,7 +559,11 @@ func (t *Tracker) recordProgress(sess *session, endByte, reqBytes int64, activat
 		return
 	}
 
-	if activate && !sess.activated {
+	isTailProbe := sess.totalBytes > 0 &&
+		rangeStart >= int64(float64(sess.totalBytes)*tailProbeFraction) &&
+		reqBytes < tailProbeMaxBytes
+
+	if activate && !sess.activated && !isTailProbe {
 		sess.activated = true
 		if sess.pendingConns > 0 {
 			sess.pendingConns--
@@ -559,8 +587,10 @@ func (t *Tracker) recordProgress(sess *session, endByte, reqBytes int64, activat
 
 	minOffset := min(int64(minOffsetUpdateBytes), t.activationBytes)
 	if sess.activated && reqBytes >= minOffset {
-		now := t.nowFn()
-		if sess.totalBytes > 0 && sess.runTimeTicks > 0 {
+		sess.bytesSent += reqBytes
+		// Never overwrite exact watch_state timestamps or jump to ~100% on EOF container probes.
+		if !sess.externallyDriven && !isTailProbe && sess.totalBytes > 0 && sess.runTimeTicks > 0 {
+			now := t.nowFn()
 			pos := int64(float64(endByte) / float64(sess.totalBytes) * float64(sess.runTimeTicks))
 			if pos < 0 {
 				pos = 0
@@ -571,12 +601,11 @@ func (t *Tracker) recordProgress(sess *session, endByte, reqBytes int64, activat
 			sess.lastPosTicks = pos
 			sess.lastProgress = now
 		}
-		sess.bytesSent += reqBytes
 	}
 	t.mu.Unlock()
 
 	if prevToStop != nil {
-		t.sendStop(t.rootCtx, prevToStop)
+		t.sendStop(t.rootCtx, prevToStop, false)
 	}
 	if needStart {
 		sess.startOnce.Do(func() {
@@ -628,7 +657,7 @@ func (t *Tracker) detach(sess *session) {
 			delete(t.sessions, sess.userID)
 		}
 		t.mu.Unlock()
-		t.sendStop(t.rootCtx, sess)
+		t.sendStop(t.rootCtx, sess, false)
 		return
 	}
 
@@ -656,17 +685,27 @@ func (t *Tracker) expireGrace(sess *session) {
 	}
 	t.mu.Unlock()
 
-	t.sendStop(t.rootCtx, sess)
+	t.sendStop(t.rootCtx, sess, false)
 }
 
 func (t *Tracker) activateAndLoop(sess *session) {
+	defer sess.markStartDone()
+
 	ctx := t.rootCtx
 	if ctx.Err() != nil {
 		return
 	}
 
+	t.mu.Lock()
+	if sess.stopped {
+		t.mu.Unlock()
+		return
+	}
+	serverURL, creds := sess.serverURL, sess.creds
+	t.mu.Unlock()
+
 	// Fetch title, duration, file size, and PlaySessionId using the user's own Jellyfin credentials.
-	if item, err := t.jf.GetItem(ctx, sess.serverURL, sess.creds, sess.itemID); err == nil {
+	if item, err := t.jf.GetItem(ctx, serverURL, creds, sess.itemID); err == nil {
 		t.mu.Lock()
 		if item.Name != "" {
 			sess.title = item.Name
@@ -674,46 +713,37 @@ func (t *Tracker) activateAndLoop(sess *session) {
 		if item.RunTimeTicks > 0 {
 			sess.runTimeTicks = item.RunTimeTicks
 		}
-		for _, ms := range item.MediaSources {
-			if ms.ID == sess.mediaSourceID {
-				if ms.Size > 0 {
-					sess.totalBytes = ms.Size
-				}
-				if ms.RunTimeTicks > 0 {
-					sess.runTimeTicks = ms.RunTimeTicks
-				}
-				break
-			}
-		}
+		applyMediaSourceMetaLocked(sess, item.MediaSources)
 		t.mu.Unlock()
 	} else if errors.Is(err, jellyfin.ErrUnauthorized) {
 		t.handleUnauthorized(ctx, sess)
 		return
 	}
 
-	if info, err := t.jf.GetPlaybackInfo(ctx, sess.serverURL, sess.creds, sess.itemID); err == nil {
+	serverURL, creds = t.sessionTarget(sess)
+	if info, err := t.jf.GetPlaybackInfo(ctx, serverURL, creds, sess.itemID); err == nil {
 		t.mu.Lock()
 		sess.playSessionID = info.PlaySessionID
-		for _, ms := range info.MediaSources {
-			if ms.ID == sess.mediaSourceID {
-				if ms.Size > 0 {
-					sess.totalBytes = ms.Size
-				}
-				if ms.RunTimeTicks > 0 {
-					sess.runTimeTicks = ms.RunTimeTicks
-				}
-				break
-			}
-		}
+		applyMediaSourceMetaLocked(sess, info.MediaSources)
 		t.mu.Unlock()
 	} else if errors.Is(err, jellyfin.ErrUnauthorized) {
 		t.handleUnauthorized(ctx, sess)
 		return
 	}
 
+	t.mu.Lock()
+	if sess.stopped || ctx.Err() != nil {
+		t.mu.Unlock()
+		return
+	}
+	sess.startAttempted = true
+	serverURL, creds = sess.serverURL, sess.creds
+	t.mu.Unlock()
+
 	report := t.snapshotReport(sess)
-	t.logger.Info("playback session started", "user_id", sess.userID, "item_id", sess.itemID, "media_source_id", sess.mediaSourceID)
-	if err := t.jf.ReportPlaybackStart(ctx, sess.serverURL, sess.creds, report); err != nil {
+	t.logger.Info("playback session started", "user_id", sess.userID, "item_id", sess.itemID, "media_source_id", report.MediaSourceID)
+	if err := t.jf.ReportPlaybackStart(ctx, serverURL, creds, report); err != nil {
+		sess.markStartDone()
 		if errors.Is(err, jellyfin.ErrUnauthorized) {
 			t.handleUnauthorized(ctx, sess)
 			return
@@ -721,6 +751,15 @@ func (t *Tracker) activateAndLoop(sess *session) {
 		if ctx.Err() == nil {
 			t.logger.Warn("report playback start failed", "user_id", sess.userID, "item_id", sess.itemID, "error", err)
 		}
+	} else {
+		sess.markStartDone()
+	}
+
+	t.mu.Lock()
+	alreadyStopped := sess.stopped
+	t.mu.Unlock()
+	if alreadyStopped {
+		return
 	}
 
 	for {
@@ -747,16 +786,17 @@ func (t *Tracker) activateAndLoop(sess *session) {
 					delete(t.sessions, sess.userID)
 				}
 			}
+			serverURL, creds := sess.serverURL, sess.creds
 			t.mu.Unlock()
 			if stopped {
 				return
 			}
 			if extIdleExpired {
-				t.sendStop(ctx, sess)
+				t.sendStop(ctx, sess, false)
 				return
 			}
 			prog := t.snapshotReport(sess)
-			if err := t.jf.ReportPlaybackProgress(ctx, sess.serverURL, sess.creds, prog); err != nil {
+			if err := t.jf.ReportPlaybackProgress(ctx, serverURL, creds, prog); err != nil {
 				if errors.Is(err, jellyfin.ErrUnauthorized) {
 					t.handleUnauthorized(ctx, sess)
 					return
@@ -766,6 +806,45 @@ func (t *Tracker) activateAndLoop(sess *session) {
 				}
 			}
 		}
+	}
+}
+
+func applyMediaSourceMetaLocked(sess *session, sources []jellyfin.MediaSource) {
+	if len(sources) == 0 {
+		return
+	}
+	if sess.mediaSourceID == "" {
+		// Only infer metadata when there is a single unambiguous source.
+		if len(sources) == 1 {
+			if sources[0].Size > 0 {
+				sess.totalBytes = sources[0].Size
+			}
+			if sources[0].RunTimeTicks > 0 {
+				sess.runTimeTicks = sources[0].RunTimeTicks
+			}
+		}
+		return
+	}
+	for _, ms := range sources {
+		if ms.ID == sess.mediaSourceID {
+			if ms.Size > 0 {
+				sess.totalBytes = ms.Size
+			}
+			if ms.RunTimeTicks > 0 {
+				sess.runTimeTicks = ms.RunTimeTicks
+			}
+			return
+		}
+	}
+}
+
+func (t *Tracker) waitForStart(ctx context.Context, sess *session) {
+	if sess == nil || sess.startDone == nil {
+		return
+	}
+	select {
+	case <-sess.startDone:
+	case <-ctx.Done():
 	}
 }
 
@@ -787,11 +866,22 @@ func (t *Tracker) handleUnauthorized(ctx context.Context, sess *session) {
 	}
 }
 
-func (t *Tracker) sendStop(ctx context.Context, sess *session) {
-	report := t.snapshotReport(sess)
+func (t *Tracker) sendStop(ctx context.Context, sess *session, force bool) {
 	stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := t.jf.ReportPlaybackStopped(stopCtx, sess.serverURL, sess.creds, report); err != nil {
+
+	t.waitForStart(stopCtx, sess)
+
+	t.mu.Lock()
+	attempted := sess.startAttempted
+	serverURL, creds := sess.serverURL, sess.creds
+	t.mu.Unlock()
+	if !attempted && !force {
+		return
+	}
+
+	report := t.snapshotReport(sess)
+	if err := t.jf.ReportPlaybackStopped(stopCtx, serverURL, creds, report); err != nil {
 		if errors.Is(err, jellyfin.ErrUnauthorized) && t.onUnauthorized != nil {
 			t.onUnauthorized(stopCtx, sess.userID)
 			return
@@ -800,6 +890,36 @@ func (t *Tracker) sendStop(ctx context.Context, sess *session) {
 		return
 	}
 	t.logger.Info("playback session stopped", "user_id", sess.userID, "item_id", sess.itemID, "position_ticks", report.PositionTicks)
+}
+
+// StopUser immediately stops any active playback session belonging to userID (used on user
+// deletion, disabling, or Proxied manifest token rotation). Safe to call when no session is active.
+func (t *Tracker) StopUser(ctx context.Context, userID string) {
+	t.mu.Lock()
+	cur := t.sessions[userID]
+	if cur == nil || cur.stopped {
+		t.mu.Unlock()
+		return
+	}
+	cur.stopped = true
+	if cur.graceTimer != nil {
+		cur.graceTimer.Stop()
+		cur.graceTimer = nil
+	}
+	closeHeartbeatLocked(cur)
+	delete(t.sessions, userID)
+	activated := cur.activated
+	t.mu.Unlock()
+
+	if activated {
+		t.sendStop(ctx, cur, false)
+	}
+}
+
+func (t *Tracker) sessionTarget(sess *session) (string, jellyfin.Creds) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return sess.serverURL, sess.creds
 }
 
 func (t *Tracker) snapshotReport(sess *session) jellyfin.PlaybackReport {
@@ -945,6 +1065,6 @@ func (t *Tracker) Shutdown(ctx context.Context) {
 	}
 
 	for _, sess := range toStop {
-		t.sendStop(ctx, sess)
+		t.sendStop(ctx, sess, false)
 	}
 }

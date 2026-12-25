@@ -41,6 +41,19 @@ func (s AuthStatus) Valid() bool {
 	return s == AuthStatusActive || s == AuthStatusExpired || s == AuthStatusError
 }
 
+// CatalogSort controls ordering for non-search Stremio catalog rows.
+type CatalogSort string
+
+const (
+	CatalogSortDateCreated CatalogSort = "date_created"
+	CatalogSortTitle       CatalogSort = "title"
+	CatalogSortReleaseDate CatalogSort = "release_date"
+)
+
+func (c CatalogSort) Valid() bool {
+	return c == CatalogSortDateCreated || c == CatalogSortTitle || c == CatalogSortReleaseDate
+}
+
 // AdminAccount represents an administrator allowed to access the Dashboard server.
 type AdminAccount struct {
 	ID           string    `json:"id"`
@@ -115,6 +128,7 @@ func (u User) LogValue() slog.Value {
 type AppSettings struct {
 	DefaultDeliveryMode     DeliveryMode `json:"default_delivery_mode"`
 	DefaultDeliveryBaseURL  string       `json:"default_delivery_base_url"`
+	CatalogSort             CatalogSort  `json:"catalog_sort"`
 	PlaybackHeartbeatSecond int          `json:"playback_heartbeat_seconds"`
 	PlaybackStopGraceSecond int          `json:"playback_stop_grace_seconds"`
 	LogLevel                string       `json:"log_level"`
@@ -135,7 +149,9 @@ func boolToInt(b bool) int {
 	return 0
 }
 
-func normalizeBaseURL(raw string, required bool) (string, error) {
+// NormalizeBaseURL validates and normalizes an http/https base URL, rejecting whitespace,
+// embedded credentials, query parameters, and fragments.
+func NormalizeBaseURL(raw string, required bool) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		if required {
@@ -163,6 +179,10 @@ func normalizeBaseURL(raw string, required bool) (string, error) {
 		return "", errors.New("URL must not contain query parameters or fragments")
 	}
 	return strings.TrimRight(u.String(), "/"), nil
+}
+
+func normalizeBaseURL(raw string, required bool) (string, error) {
+	return NormalizeBaseURL(raw, required)
 }
 
 func nullString(s string) any {

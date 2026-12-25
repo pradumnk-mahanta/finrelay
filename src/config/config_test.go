@@ -27,21 +27,37 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.HasAdminBootstrap() {
 		t.Errorf("HasAdminBootstrap() = true, want false")
 	}
+	if len(cfg.TrustedProxies) != 0 {
+		t.Errorf("TrustedProxies = %v, want empty", cfg.TrustedProxies)
+	}
+	if cfg.IsTrustedProxy("127.0.0.1:12345") {
+		t.Errorf("expected no trusted proxy by default")
+	}
 }
 
 func TestLoadCustomValues(t *testing.T) {
 	env := map[string]string{
-		"FINRELAY_DELIVERY_PORT":  "8000",
-		"FINRELAY_ADMIN_PORT":     "8001",
-		"FINRELAY_DATA_DIR":       "./custom-data",
-		"FINRELAY_SECRET_KEY":     "supersecretkeyvalue",
-		"FINRELAY_LOG_LEVEL":      "DEBUG",
-		"FINRELAY_ADMIN_USER":     "admin",
-		"FINRELAY_ADMIN_PASSWORD": "correct-horse-battery",
+		"FINRELAY_DELIVERY_PORT":   "8000",
+		"FINRELAY_ADMIN_PORT":      "8001",
+		"FINRELAY_DATA_DIR":        "./custom-data",
+		"FINRELAY_SECRET_KEY":      "supersecretkeyvalue",
+		"FINRELAY_LOG_LEVEL":       "DEBUG",
+		"FINRELAY_ADMIN_USER":      "admin",
+		"FINRELAY_ADMIN_PASSWORD":  "correct-horse-battery",
+		"FINRELAY_TRUSTED_PROXIES": "127.0.0.1/32, 172.16.0.0/12, ::1",
 	}
 	cfg, err := Load(func(k string) string { return env[k] })
 	if err != nil {
 		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if !cfg.IsTrustedProxy("127.0.0.1:4444") || !cfg.IsTrustedProxy("172.18.0.5:8080") || !cfg.IsTrustedProxy("[::1]:9999") {
+		t.Errorf("expected configured trusted proxies to match")
+	}
+	if !cfg.IsTrustedProxy("[::ffff:127.0.0.1]:9999") {
+		t.Errorf("expected IPv4-mapped IPv6 loopback to match 127.0.0.1/32")
+	}
+	if cfg.IsTrustedProxy("203.0.113.10:1234") {
+		t.Errorf("expected untrusted external IP to be rejected")
 	}
 	if cfg.DeliveryAddr() != ":8000" {
 		t.Errorf("DeliveryAddr() = %q, want :8000", cfg.DeliveryAddr())
@@ -96,6 +112,12 @@ func TestLoadValidationErrors(t *testing.T) {
 			name: "invalid log level",
 			env: map[string]string{
 				"FINRELAY_LOG_LEVEL": "verbose",
+			},
+		},
+		{
+			name: "invalid trusted proxy cidr",
+			env: map[string]string{
+				"FINRELAY_TRUSTED_PROXIES": "not-a-cidr",
 			},
 		},
 		{

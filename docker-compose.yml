@@ -14,8 +14,10 @@ services:
     stop_grace_period: 20s
     security_opt:
       - no-new-privileges:true
-    # Optional: override container UID:GID (default 10001:10001) to match a host bind mount.
-    # Set PUID and PGID in .env (for example PUID=1000, PGID=1000).
+    # Optional: override container UID:GID (default 10001:10001) to match a host bind mount (./data:/data).
+    # Do not override PUID/PGID with a fresh named volume — Docker initializes named volumes with
+    # the image's 10001:10001 ownership, which will cause permission errors.
+    # Set PUID and PGID in .env (for example PUID=1000, PGID=1000) when using a host bind mount.
     user: "${PUID:-10001}:${PGID:-10001}"
     ports:
       # Delivery port (Stremio addon + proxy endpoints).
@@ -33,7 +35,8 @@ services:
       FINRELAY_LOG_LEVEL: "info"
       # Optional: 32-byte hex/base64 master key (otherwise auto-generated in /data/master.key).
       # FINRELAY_SECRET_KEY: ""
-      # Optional: headless first-run admin bootstrap (password >= 8 chars).
+      # Optional: comma-separated trusted reverse proxy IPs/CIDRs allowed to supply X-Forwarded-* headers.
+      # FINRELAY_TRUSTED_PROXIES: "127.0.0.1/32,172.16.0.0/12"
       # FINRELAY_ADMIN_USER: ""
       # FINRELAY_ADMIN_PASSWORD: ""
     volumes:

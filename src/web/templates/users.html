@@ -88,6 +88,7 @@
           <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#manifest-{{.ID}}">Copy</button>
         </div>
       </div>
+      {{if .DirectManifestURL}}
       <div class="url-box">
         <span class="label">Manifest Direct</span>
         <div class="url-row">
@@ -95,6 +96,7 @@
           <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#direct-manifest-{{.ID}}">Copy</button>
         </div>
       </div>
+      {{end}}
     </div>
     {{end}}
   {{else}}

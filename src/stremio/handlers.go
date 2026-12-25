@@ -37,12 +37,24 @@ type Service struct {
 	tracker            *playback.Tracker
 	version            string
 	globalDeliveryBase func(ctx context.Context) string
+	catalogSort        func(ctx context.Context) store.CatalogSort
+	isTrustedProxy     func(addr string) bool
 	onUnauthorized     OnUnauthorizedFunc
 }
 
 // SetTracker attaches a playback Tracker used to ingest AIOStreams watch_state v2 push events.
 func (s *Service) SetTracker(tr *playback.Tracker) {
 	s.tracker = tr
+}
+
+// SetCatalogSort configures the lookup returning the active non-search catalog sort mode.
+func (s *Service) SetCatalogSort(fn func(ctx context.Context) store.CatalogSort) {
+	s.catalogSort = fn
+}
+
+// SetTrustedProxyChecker configures which RemoteAddr values may supply X-Forwarded-* headers.
+func (s *Service) SetTrustedProxyChecker(fn func(addr string) bool) {
+	s.isTrustedProxy = fn
 }
 
 // NewService constructs a Stremio protocol handler service.
@@ -184,11 +196,14 @@ func (s *Service) ServeCatalog(w http.ResponseWriter, r *http.Request, user *sto
 	}
 
 	creds := credsForUser(user)
+	sortBy, sortOrder := s.resolveCatalogSort(r.Context(), searchTerm)
 	q := jellyfin.ItemsQuery{
 		IncludeItemTypes: []string{jfType},
 		SearchTerm:       searchTerm,
 		StartIndex:       skip,
 		Limit:            catalogPageSize,
+		SortBy:           sortBy,
+		SortOrder:        sortOrder,
 	}
 	if parentID != "" {
 		q.ParentIDs = []string{parentID}
@@ -365,19 +380,34 @@ func (s *Service) ServeSubtitles(w http.ResponseWriter, r *http.Request, user *s
 	}
 
 	creds := credsForUser(user)
-	info, err := s.jf.GetPlaybackInfo(r.Context(), srv.URL, creds, itemID)
-	if err != nil {
-		if errors.Is(err, jellyfin.ErrNotFound) {
-			writeJSON(w, http.StatusOK, SubtitlesResponse{Subtitles: []Subtitle{}})
-			return
-		}
+	// Prefer GetItem (which includes MediaSources) to avoid allocating unused PlaySessionIds.
+	// Fall back to GetPlaybackInfo only when GetItem omits MediaSources.
+	var mediaSources []jellyfin.MediaSource
+	if item, err := s.jf.GetItem(r.Context(), srv.URL, creds, itemID); err == nil {
+		mediaSources = item.MediaSources
+	} else if errors.Is(err, jellyfin.ErrNotFound) {
+		writeJSON(w, http.StatusOK, SubtitlesResponse{Subtitles: []Subtitle{}})
+		return
+	} else {
 		s.handleUpstreamError(r.Context(), w, user, err, SubtitlesResponse{Subtitles: []Subtitle{}})
 		return
+	}
+	if len(mediaSources) == 0 {
+		info, err := s.jf.GetPlaybackInfo(r.Context(), srv.URL, creds, itemID)
+		if err != nil {
+			if errors.Is(err, jellyfin.ErrNotFound) {
+				writeJSON(w, http.StatusOK, SubtitlesResponse{Subtitles: []Subtitle{}})
+				return
+			}
+			s.handleUpstreamError(r.Context(), w, user, err, SubtitlesResponse{Subtitles: []Subtitle{}})
+			return
+		}
+		mediaSources = info.MediaSources
 	}
 
 	deliveryBase, jfDirectBase := s.baseURLs(r, user, srv)
 	subs := make([]Subtitle, 0)
-	for _, ms := range info.MediaSources {
+	for _, ms := range mediaSources {
 		msID := ms.ID
 		if msID == "" {
 			msID = itemID
@@ -605,12 +635,32 @@ func buildWatchStateCandidates(mediaType, rawPathID string, ev WatchStatePushEve
 	return out
 }
 
+func (s *Service) resolveCatalogSort(ctx context.Context, searchTerm string) (string, string) {
+	if strings.TrimSpace(searchTerm) != "" {
+		return "SortName", "Ascending"
+	}
+	mode := store.CatalogSortDateCreated
+	if s.catalogSort != nil {
+		if m := s.catalogSort(ctx); m.Valid() {
+			mode = m
+		}
+	}
+	switch mode {
+	case store.CatalogSortTitle:
+		return "SortName", "Ascending"
+	case store.CatalogSortReleaseDate:
+		return "PremiereDate", "Descending"
+	default:
+		return "DateCreated", "Descending"
+	}
+}
+
 func (s *Service) baseURLs(r *http.Request, user *store.User, srv *store.JellyfinServer) (string, string) {
 	globalDefault := ""
 	if s.globalDeliveryBase != nil {
 		globalDefault = s.globalDeliveryBase(r.Context())
 	}
-	return ResolveDeliveryBaseURL(r, user, globalDefault), ResolveDirectJellyfinBaseURL(user, srv)
+	return ResolveDeliveryBaseURLTrusted(r, user, globalDefault, s.isTrustedProxy), ResolveDirectJellyfinBaseURL(user, srv)
 }
 
 func (s *Service) handleUpstreamError(ctx context.Context, w http.ResponseWriter, user *store.User, err error, _ any) {
@@ -678,16 +728,29 @@ func parseCatalogExtra(raw string) (string, int) {
 }
 
 func preferredStremioID(item jellyfin.Item) string {
-	if imdb := item.ProviderID("imdb"); imdb != "" {
-		return strings.ToLower(imdb)
-	}
-	if tmdb := item.ProviderID("tmdb"); tmdb != "" {
-		return "tmdb:" + tmdb
-	}
-	if tvdb := item.ProviderID("tvdb"); tvdb != "" {
-		return "tvdb:" + tvdb
+	for _, candidate := range []string{
+		strings.ToLower(item.ProviderID("imdb")),
+		prefixIfNonEmpty("tmdb:", item.ProviderID("tmdb")),
+		prefixIfNonEmpty("tvdb:", item.ProviderID("tvdb")),
+	} {
+		if candidate == "" {
+			continue
+		}
+		if p, err := resolver.ParseID(candidate); err == nil && p.Season == nil && p.Episode == nil {
+			if p.Kind == resolver.KindIMDb {
+				return p.BaseID
+			}
+			return candidate
+		}
 	}
 	return "jf:" + item.ID
+}
+
+func prefixIfNonEmpty(prefix, val string) string {
+	if val == "" {
+		return ""
+	}
+	return prefix + val
 }
 
 func mapMetaPreview(item jellyfin.Item, mediaType, deliveryBase, jfDirectBase string, user *store.User) MetaPreview {

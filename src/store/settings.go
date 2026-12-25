@@ -11,11 +11,13 @@ import (
 )
 
 const (
-	SettingDefaultDeliveryMode     = "default_delivery_mode"
-	SettingDefaultDeliveryBaseURL  = "default_delivery_base_url"
-	SettingPlaybackHeartbeatSecond = "playback_heartbeat_seconds"
-	SettingPlaybackStopGraceSecond = "playback_stop_grace_seconds"
-	SettingLogLevel                = "log_level"
+	SettingDefaultDeliveryMode      = "default_delivery_mode"
+	SettingDefaultDeliveryBaseURL   = "default_delivery_base_url"
+	SettingCatalogSort              = "catalog_sort"
+	SettingPlaybackHeartbeatSecond  = "playback_heartbeat_seconds"
+	SettingPlaybackStopGraceSecond  = "playback_stop_grace_seconds"
+	SettingLogLevel                 = "log_level"
+	SettingDirectTokensBackfilled   = "migration_004_direct_tokens_backfilled"
 )
 
 // GetSetting fetches a raw setting value by key.
@@ -78,6 +80,7 @@ func (s *Store) GetAppSettings(ctx context.Context) (AppSettings, error) {
 
 	settings := AppSettings{
 		DefaultDeliveryMode:     DeliveryModeProxied,
+		CatalogSort:             CatalogSortDateCreated,
 		PlaybackHeartbeatSecond: 10,
 		PlaybackStopGraceSecond: 30,
 		LogLevel:                "info",
@@ -86,6 +89,9 @@ func (s *Store) GetAppSettings(ctx context.Context) (AppSettings, error) {
 		settings.DefaultDeliveryMode = v
 	}
 	settings.DefaultDeliveryBaseURL = raw[SettingDefaultDeliveryBaseURL]
+	if cs := CatalogSort(strings.ToLower(strings.TrimSpace(raw[SettingCatalogSort]))); cs.Valid() {
+		settings.CatalogSort = cs
+	}
 	if n, err := strconv.Atoi(raw[SettingPlaybackHeartbeatSecond]); err == nil && n > 0 {
 		settings.PlaybackHeartbeatSecond = n
 	}
@@ -106,6 +112,13 @@ func (s *Store) UpdateAppSettings(ctx context.Context, in AppSettings) error {
 	baseURL, err := normalizeBaseURL(in.DefaultDeliveryBaseURL, false)
 	if err != nil {
 		return fmt.Errorf("invalid default_delivery_base_url: %w", err)
+	}
+	catalogSort := CatalogSort(strings.ToLower(strings.TrimSpace(string(in.CatalogSort))))
+	if catalogSort == "" {
+		catalogSort = CatalogSortDateCreated
+	}
+	if !catalogSort.Valid() {
+		return fmt.Errorf("invalid catalog_sort %q", in.CatalogSort)
 	}
 	if in.PlaybackHeartbeatSecond < 1 || in.PlaybackHeartbeatSecond > 300 {
 		return fmt.Errorf("playback_heartbeat_seconds must be between 1 and 300, got %d", in.PlaybackHeartbeatSecond)
@@ -133,6 +146,7 @@ func (s *Store) UpdateAppSettings(ctx context.Context, in AppSettings) error {
 	pairs := map[string]string{
 		SettingDefaultDeliveryMode:     string(in.DefaultDeliveryMode),
 		SettingDefaultDeliveryBaseURL:  baseURL,
+		SettingCatalogSort:             string(catalogSort),
 		SettingPlaybackHeartbeatSecond: strconv.Itoa(in.PlaybackHeartbeatSecond),
 		SettingPlaybackStopGraceSecond: strconv.Itoa(in.PlaybackStopGraceSecond),
 		SettingLogLevel:                logLevel,

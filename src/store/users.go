@@ -12,8 +12,16 @@ import (
 	"github.com/pradumnk-mahanta/finrelay/src/crypto"
 )
 
+// DeviceIDForUser returns the stable Jellyfin DeviceId derived from a FinRelay user ID.
+func DeviceIDForUser(userID string) string {
+	return "finrelay-" + strings.TrimSpace(userID)
+}
+
 // CreateUserInput contains fields needed to register a FinRelay user mapped to a Jellyfin account.
+// ID is optional; when empty, a fresh UUID is generated. The user's Jellyfin DeviceId is always
+// derived from ID via DeviceIDForUser so onboarding auth and runtime requests stay consistent.
 type CreateUserInput struct {
+	ID                        string
 	ServerID                  string
 	DisplayName               string
 	JellyfinUsername          string
@@ -76,9 +84,6 @@ func (s *Store) CreateUser(ctx context.Context, in CreateUserInput) (*User, erro
 	if in.DeliveryMode == "" {
 		in.DeliveryMode = DeliveryModeProxied
 	}
-	if in.DeliveryMode == "" {
-		in.DeliveryMode = DeliveryModeProxied
-	}
 	if !in.DeliveryMode.Valid() {
 		return nil, fmt.Errorf("invalid delivery_mode %q", in.DeliveryMode)
 	}
@@ -100,11 +105,17 @@ func (s *Store) CreateUser(ctx context.Context, in CreateUserInput) (*User, erro
 		return nil, fmt.Errorf("marshal allowed_library_ids: %w", err)
 	}
 
-	id, err := crypto.NewUUID()
-	if err != nil {
-		return nil, err
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		var err error
+		id, err = crypto.NewUUID()
+		if err != nil {
+			return nil, err
+		}
+	} else if strings.ContainsAny(id, " \t\r\n\"/\\") || strings.ContainsRune(id, 0) {
+		return nil, errors.New("id contains invalid characters")
 	}
-	deviceID := "finrelay-" + id
+	deviceID := DeviceIDForUser(id)
 
 	manifestToken, err := crypto.GenerateManifestToken()
 	if err != nil {
@@ -455,9 +466,17 @@ func (s *Store) DisableUserDirectManifestToken(ctx context.Context, id string) e
 	return nil
 }
 
-// ensureDirectManifestTokens generates an encrypted Direct manifest token for any
-// pre-existing user row created before dual manifest tokens were introduced.
+// ensureDirectManifestTokens runs a one-time startup backfill generating encrypted Direct
+// manifest tokens for pre-existing rows created before dual manifest tokens (migration 004).
+// Once completed, a sentinel is stored in app_settings so explicitly disabled Direct tokens
+// remain disabled across restarts.
 func (s *Store) ensureDirectManifestTokens(ctx context.Context) error {
+	if val, err := s.GetSetting(ctx, SettingDirectTokensBackfilled); err == nil && val == "1" {
+		return nil
+	} else if err != nil && !errors.Is(err, ErrNotFound) {
+		return fmt.Errorf("check direct token backfill sentinel: %w", err)
+	}
+
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id FROM users WHERE direct_manifest_token_hash IS NULL OR direct_manifest_token_hash = '' OR direct_manifest_token_enc IS NULL OR direct_manifest_token_enc = ''`,
 	)
@@ -483,6 +502,9 @@ func (s *Store) ensureDirectManifestTokens(ctx context.Context) error {
 		if _, err := s.RotateUserDirectManifestToken(ctx, id); err != nil {
 			return fmt.Errorf("backfill direct token for user %s: %w", id, err)
 		}
+	}
+	if err := s.SetSetting(ctx, SettingDirectTokensBackfilled, "1"); err != nil {
+		return fmt.Errorf("persist direct token backfill sentinel: %w", err)
 	}
 	return nil
 }

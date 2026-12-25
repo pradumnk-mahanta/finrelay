@@ -180,4 +180,20 @@ func TestProxyRangeHeadErrorsAndCancellation(t *testing.T) {
 			t.Errorf("expected 400 on unsafe identifier, got %d", rr.Code)
 		}
 	}
+
+	// 8. Cross-host redirect must be blocked (SSRF guard).
+	evilTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("INTERNAL_SECRET"))
+	}))
+	defer evilTarget.Close()
+	redirJF := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, evilTarget.URL+"/secret", http.StatusFound)
+	}))
+	defer redirJF.Close()
+	redirSvc := NewService("test", redirJF.Client(), nil, nil, logger)
+	redirRec := httptest.NewRecorder()
+	redirSvc.ServeStream(redirRec, httptest.NewRequest(http.MethodGet, "/t/proxy/stream/item-1/ms-1", nil), user, &store.JellyfinServer{ID: "s2", URL: redirJF.URL}, "item-1", "ms-1")
+	if redirRec.Code != http.StatusBadGateway || strings.Contains(redirRec.Body.String(), "INTERNAL_SECRET") {
+		t.Fatalf("expected cross-host redirect blocked with 502, got (%d, %q)", redirRec.Code, redirRec.Body.String())
+	}
 }

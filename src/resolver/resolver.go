@@ -14,9 +14,11 @@ import (
 )
 
 const (
-	DefaultCacheTTL    = 5 * time.Minute
-	indexRefreshGrace  = 30 * time.Second
-	maxCacheEntries    = 4096
+	DefaultCacheTTL   = 5 * time.Minute
+	staleTTLFactor    = 3
+	indexScanTimeout  = 60 * time.Second
+	indexRefreshGrace = 30 * time.Second
+	maxCacheEntries   = 4096
 )
 
 var (
@@ -166,21 +168,33 @@ type indexCacheKey struct {
 }
 
 type indexCacheEntry struct {
-	ids       map[string]string
-	builtAt   time.Time
-	expiresAt time.Time
+	ids        map[string]string
+	builtAt    time.Time
+	expiresAt  time.Time
+	staleUntil time.Time
+}
+
+type indexFlight struct {
+	done chan struct{}
+	ids  map[string]string
+	err  error
 }
 
 // Resolver maps Stremio IDs to Jellyfin item IDs with a per-user short-TTL cache
 // and per-user ProviderIds index (since stock Jellyfin ignores AnyProviderIdEquals).
+// Concurrent index scans for the same (user, server, type) are coalesced and expired
+// entries serve stale-while-revalidate up to 3× TTL.
 type Resolver struct {
-	jf  *jellyfin.Client
-	ttl time.Duration
-	now func() time.Time
+	jf       *jellyfin.Client
+	ttl      time.Duration
+	staleTTL time.Duration
+	now      func() time.Time
 
-	mu      sync.RWMutex
-	cache   map[cacheKey]cacheEntry
-	indexes map[indexCacheKey]indexCacheEntry
+	mu       sync.RWMutex
+	cache    map[cacheKey]cacheEntry
+	indexes  map[indexCacheKey]indexCacheEntry
+	inFlight map[indexCacheKey]*indexFlight
+	userGen  map[string]uint64
 }
 
 // New constructs a Resolver backed by the given Jellyfin client and cache TTL.
@@ -189,11 +203,14 @@ func New(jf *jellyfin.Client, ttl time.Duration) *Resolver {
 		ttl = DefaultCacheTTL
 	}
 	return &Resolver{
-		jf:      jf,
-		ttl:     ttl,
-		now:     time.Now,
-		cache:   make(map[cacheKey]cacheEntry),
-		indexes: make(map[indexCacheKey]indexCacheEntry),
+		jf:       jf,
+		ttl:      ttl,
+		staleTTL: ttl * staleTTLFactor,
+		now:      time.Now,
+		cache:    make(map[cacheKey]cacheEntry),
+		indexes:  make(map[indexCacheKey]indexCacheEntry),
+		inFlight: make(map[indexCacheKey]*indexFlight),
+		userGen:  make(map[string]uint64),
 	}
 }
 
@@ -276,32 +293,27 @@ func (r *Resolver) lookupBaseItemID(
 	entry, hasIdx := r.indexes[idxKey]
 	r.mu.RUnlock()
 
-	if hasIdx && now.Before(entry.expiresAt) {
+	if hasIdx && now.Before(entry.staleUntil) {
+		isStale := !now.Before(entry.expiresAt)
+		if isStale {
+			r.refreshIndexAsync(idxKey, baseURL, creds)
+		}
 		if id, ok := entry.ids[lookupKey]; ok {
 			return id, nil
 		}
-		// Avoid hammering Jellyfin for nonexistent IDs while still picking up newly added media quickly.
-		if now.Sub(entry.builtAt) < indexRefreshGrace {
+		// While stale-while-revalidate is active, avoid stalling callers on misses.
+		if isStale || now.Sub(entry.builtAt) < indexRefreshGrace {
 			return "", ErrNotFound
 		}
 	}
 
-	ids, err := r.jf.GetProviderIDIndex(ctx, baseURL, creds, jfType)
+	ids, err := r.loadIndexShared(ctx, idxKey, baseURL, creds)
 	if err != nil {
 		if errors.Is(err, jellyfin.ErrNotFound) {
 			return "", ErrNotFound
 		}
 		return "", err
 	}
-
-	now = r.now()
-	r.mu.Lock()
-	r.indexes[idxKey] = indexCacheEntry{
-		ids:       ids,
-		builtAt:   now,
-		expiresAt: now.Add(r.ttl),
-	}
-	r.mu.Unlock()
 
 	id, ok := ids[lookupKey]
 	if !ok {
@@ -310,10 +322,87 @@ func (r *Resolver) lookupBaseItemID(
 	return id, nil
 }
 
+func (r *Resolver) loadIndexShared(ctx context.Context, idxKey indexCacheKey, baseURL string, creds jellyfin.Creds) (map[string]string, error) {
+	r.mu.Lock()
+	if fl, ok := r.inFlight[idxKey]; ok {
+		r.mu.Unlock()
+		select {
+		case <-fl.done:
+			return fl.ids, fl.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	fl := &indexFlight{done: make(chan struct{})}
+	r.inFlight[idxKey] = fl
+	startGen := r.userGen[idxKey.userID]
+	r.mu.Unlock()
+
+	// Detach from the initiating client's cancellation so concurrent waiters aren't aborted.
+	scanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), indexScanTimeout)
+	defer cancel()
+
+	ids, err := r.jf.GetProviderIDIndex(scanCtx, baseURL, creds, idxKey.itemType)
+
+	r.mu.Lock()
+	if err == nil && r.userGen[idxKey.userID] == startGen {
+		now := r.now()
+		r.indexes[idxKey] = indexCacheEntry{
+			ids:        ids,
+			builtAt:    now,
+			expiresAt:  now.Add(r.ttl),
+			staleUntil: now.Add(r.staleTTL),
+		}
+	}
+	fl.ids = ids
+	fl.err = err
+	delete(r.inFlight, idxKey)
+	close(fl.done)
+	r.mu.Unlock()
+
+	return ids, err
+}
+
+func (r *Resolver) refreshIndexAsync(idxKey indexCacheKey, baseURL string, creds jellyfin.Creds) {
+	r.mu.Lock()
+	if _, busy := r.inFlight[idxKey]; busy {
+		r.mu.Unlock()
+		return
+	}
+	fl := &indexFlight{done: make(chan struct{})}
+	r.inFlight[idxKey] = fl
+	startGen := r.userGen[idxKey.userID]
+	r.mu.Unlock()
+
+	go func() {
+		scanCtx, cancel := context.WithTimeout(context.Background(), indexScanTimeout)
+		defer cancel()
+
+		ids, err := r.jf.GetProviderIDIndex(scanCtx, baseURL, creds, idxKey.itemType)
+
+		r.mu.Lock()
+		if err == nil && r.userGen[idxKey.userID] == startGen {
+			now := r.now()
+			r.indexes[idxKey] = indexCacheEntry{
+				ids:        ids,
+				builtAt:    now,
+				expiresAt:  now.Add(r.ttl),
+				staleUntil: now.Add(r.staleTTL),
+			}
+		}
+		fl.ids = ids
+		fl.err = err
+		delete(r.inFlight, idxKey)
+		close(fl.done)
+		r.mu.Unlock()
+	}()
+}
+
 // InvalidateUser removes all cached ID resolutions and provider indexes belonging to userID.
 func (r *Resolver) InvalidateUser(userID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.userGen[userID]++
 	for k := range r.cache {
 		if k.userID == userID {
 			delete(r.cache, k)

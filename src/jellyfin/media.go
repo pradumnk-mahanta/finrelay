@@ -43,15 +43,21 @@ func ParseMediaSource(src MediaSource, fallbackName string) MediaInfo {
 	}
 
 	var (
-		hasVideo bool
-		hasAudio bool
-		audioSet = make(map[string]struct{})
-		subSet   = make(map[string]struct{})
+		hasVideo      bool
+		primaryAudio  *MediaStream
+		fallbackAudio *MediaStream
+		audioSet      = make(map[string]struct{})
+		subSet        = make(map[string]struct{})
 	)
 
-	for _, s := range src.MediaStreams {
+	for i := range src.MediaStreams {
+		s := src.MediaStreams[i]
 		switch strings.ToLower(s.Type) {
 		case "video":
+			// Skip embedded cover-art attachments (e.g., mjpeg/png) in MKV containers.
+			if isEmbeddedImageCodec(s.Codec) {
+				continue
+			}
 			if !hasVideo {
 				hasVideo = true
 				info.Resolution = detectResolution(s.Width, s.Height)
@@ -63,11 +69,11 @@ func ParseMediaSource(src MediaSource, fallbackName string) MediaInfo {
 				}
 			}
 		case "audio":
-			if !hasAudio {
-				hasAudio = true
-				info.AudioCodecTag = normalizeAudioCodec(s.Codec, s.Profile, s.DisplayTitle)
-				info.AudioChannels = normalizeChannelLayout(s.Channels, s.ChannelLayout)
-				info.AudioSummary = formatAudioSummary(s)
+			if fallbackAudio == nil {
+				fallbackAudio = &src.MediaStreams[i]
+			}
+			if primaryAudio == nil && s.IsDefault {
+				primaryAudio = &src.MediaStreams[i]
 			}
 			if lang := NormalizeLangISO6392(s.Language, s.DisplayLanguage); lang != "und" {
 				if _, seen := audioSet[lang]; !seen {
@@ -88,7 +94,25 @@ func ParseMediaSource(src MediaSource, fallbackName string) MediaInfo {
 		}
 	}
 
+	if primaryAudio == nil {
+		primaryAudio = fallbackAudio
+	}
+	if primaryAudio != nil {
+		info.AudioCodecTag = normalizeAudioCodec(primaryAudio.Codec, primaryAudio.Profile, primaryAudio.DisplayTitle)
+		info.AudioChannels = normalizeChannelLayout(primaryAudio.Channels, primaryAudio.ChannelLayout)
+		info.AudioSummary = formatAudioSummary(*primaryAudio)
+	}
+
 	return info
+}
+
+func isEmbeddedImageCodec(codec string) bool {
+	switch strings.ToLower(strings.TrimSpace(codec)) {
+	case "mjpeg", "png", "bmp", "gif", "webp", "tiff":
+		return true
+	default:
+		return false
+	}
 }
 
 func extractBasename(rawPath, srcName, fallback string) string {

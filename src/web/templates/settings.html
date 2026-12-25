@@ -24,6 +24,15 @@
       </select>
     </label>
     <label class="field">
+      <span>Catalog Sort</span>
+      <select name="catalog_sort">
+        <option value="date_created" {{if eq .Settings.CatalogSort "date_created"}}selected{{end}}>Recently Added</option>
+        <option value="title" {{if eq .Settings.CatalogSort "title"}}selected{{end}}>Title (A-Z)</option>
+        <option value="release_date" {{if eq .Settings.CatalogSort "release_date"}}selected{{end}}>Release Date</option>
+      </select>
+      <span class="hint">Applied to Home/Discover catalog rows. Search queries remain sorted alphabetically.</span>
+    </label>
+    <label class="field">
       <span>Playback Heartbeat Interval (seconds)</span>
       <input type="number" name="playback_heartbeat_seconds" min="1" max="300" value="{{.Settings.PlaybackHeartbeatSecond}}" required>
     </label>
@@ -33,6 +42,29 @@
     </label>
     <div class="form-actions form-actions-end">
       <button type="submit" class="btn btn-primary btn-uniform">Save Settings</button>
+    </div>
+  </form>
+</section>
+
+<section class="card mt">
+  <h2>Change Admin Password</h2>
+  <p class="muted small mb">Updating the password signs out all other active dashboard sessions immediately.</p>
+  <form method="post" action="/settings/password" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <label class="field">
+      <span>Current Password</span>
+      <input type="password" name="current_password" required autocomplete="current-password">
+    </label>
+    <label class="field">
+      <span>New Password</span>
+      <input type="password" name="new_password" minlength="8" required autocomplete="new-password">
+    </label>
+    <label class="field">
+      <span>Confirm New Password</span>
+      <input type="password" name="confirm_password" minlength="8" required autocomplete="new-password">
+    </label>
+    <div class="form-actions form-actions-end">
+      <button type="submit" class="btn btn-primary btn-uniform">Update Password</button>
     </div>
   </form>
 </section>

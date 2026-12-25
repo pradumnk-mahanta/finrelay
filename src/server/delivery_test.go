@@ -220,14 +220,27 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 		t.Fatalf("HEAD /logo.png = (code=%d, len=%d)", logoHead.Code, logoHead.Body.Len())
 	}
 	httpsManifestReq := httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/manifest.json", nil)
+	httpsManifestReq.RemoteAddr = "172.18.0.5:4444"
 	httpsManifestReq.Header.Set("X-Forwarded-Proto", "https")
 	httpsManifestReq.Header.Set("X-Forwarded-Host", "finrelay.example.com")
+	// Untrusted proxy headers must be ignored (falls back to DefaultLogoURL).
+	untrustedRec := httptest.NewRecorder()
+	mux.ServeHTTP(untrustedRec, httpsManifestReq)
+	var untrustedManifest stremio.Manifest
+	_ = json.Unmarshal(untrustedRec.Body.Bytes(), &untrustedManifest)
+	if untrustedManifest.Logo != stremio.DefaultLogoURL {
+		t.Fatalf("expected untrusted X-Forwarded-* ignored (fallback logo), got %q", untrustedManifest.Logo)
+	}
+	// Trusted proxy headers yield the forwarded HTTPS logo URL.
+	trustedMux := NewDeliveryMuxWithOptions(st, jfClient, res, nil, nil, nil, func(addr string) bool {
+		return addr == "172.18.0.5:4444"
+	}, logger, "0.1.0-test")
 	httpsRec := httptest.NewRecorder()
-	mux.ServeHTTP(httpsRec, httpsManifestReq)
+	trustedMux.ServeHTTP(httpsRec, httpsManifestReq)
 	var httpsManifest stremio.Manifest
 	_ = json.Unmarshal(httpsRec.Body.Bytes(), &httpsManifest)
 	if httpsManifest.Logo != "https://finrelay.example.com/logo.png" {
-		t.Fatalf("expected forwarded HTTPS logo URL, got %q", httpsManifest.Logo)
+		t.Fatalf("expected forwarded HTTPS logo URL from trusted proxy, got %q", httpsManifest.Logo)
 	}
 
 	rec = httptest.NewRecorder()
@@ -302,12 +315,13 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 		t.Fatalf("alice series meta mismatch: code=%d meta=%+v", rec.Code, metaResp.Meta)
 	}
 
-	// 4. Streams: all MediaSources, Proxied secret-free vs Direct per-user token, %3A encoding, X-Forwarded-*.
+	// 4. Streams: all MediaSources, Proxied secret-free vs Direct per-user token, %3A encoding, trusted X-Forwarded-*.
 	streamReq := httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/stream/movie/tmdb%3A603.json", nil)
+	streamReq.RemoteAddr = "172.18.0.5:4444"
 	streamReq.Header.Set("X-Forwarded-Proto", "https")
 	streamReq.Header.Set("X-Forwarded-Host", "finrelay.example.com")
 	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, streamReq)
+	trustedMux.ServeHTTP(rec, streamReq)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("alice stream = %d", rec.Code)
 	}
@@ -505,5 +519,104 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 	}
 	if bobAuthCalls.Load() == 0 {
 		t.Fatalf("expected Bob requests to authenticate with Bob's token")
+	}
+}
+
+func TestCatalogSortSubtitlesGetItemAndPreferredIDValidation(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	var (
+		lastSortBy    string
+		lastSortOrder string
+		playbackCalls atomic.Int32
+	)
+	mockJF := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/Items"):
+			lastSortBy = r.URL.Query().Get("SortBy")
+			lastSortOrder = r.URL.Query().Get("SortOrder")
+			_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{
+				Items: []jellyfin.Item{
+					{ID: "bad-ids", Name: "Malformed IDs", ProviderIDs: map[string]string{"Imdb": "0133093", "Tmdb": "notanumber"}},
+					{ID: "good-id", Name: "Good", ProviderIDs: map[string]string{"Imdb": "TT0133093"}},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/Users/u1/Items/item-subs":
+			_ = json.NewEncoder(w).Encode(jellyfin.Item{
+				ID: "item-subs", Name: "Sub Test",
+				MediaSources: []jellyfin.MediaSource{{
+					ID: "ms1", Container: "mkv",
+					MediaStreams: []jellyfin.MediaStream{
+						{Index: 2, Type: "Subtitle", Codec: "ass", Language: "jpn"},
+						{Index: 3, Type: "Subtitle", Codec: "sub", Language: "eng"},
+					},
+				}},
+			})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/PlaybackInfo"):
+			playbackCalls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockJF.Close()
+
+	srv, err := st.CreateServer(ctx, store.ServerInput{Name: "Home", URL: mockJF.URL, IsDefault: true})
+	if err != nil {
+		t.Fatalf("CreateServer: %v", err)
+	}
+	user, err := st.CreateUser(ctx, store.CreateUserInput{
+		ServerID: srv.ID, DisplayName: "Alice", JellyfinUsername: "alice",
+		JellyfinUserID: "u1", JellyfinAccessToken: "tok", ShowCatalog: true,
+		EnableSearch: true, EnableSubtitles: true, EnableImages: true, Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	mux := NewDeliveryMux(st, jellyfin.NewClient("test", mockJF.Client()), nil, nil, nil, logger, "test")
+
+	// Default catalog sort is DateCreated Descending; malformed provider IDs fall back to jf:.
+	catRec := httptest.NewRecorder()
+	mux.ServeHTTP(catRec, httptest.NewRequest(http.MethodGet, "/"+user.ManifestToken+"/catalog/movie/finrelay-movies.json", nil))
+	if catRec.Code != http.StatusOK || lastSortBy != "DateCreated" || lastSortOrder != "Descending" {
+		t.Fatalf("default catalog sort = (%d, %q, %q), want (200, DateCreated, Descending)", catRec.Code, lastSortBy, lastSortOrder)
+	}
+	var catResp stremio.CatalogResponse
+	_ = json.Unmarshal(catRec.Body.Bytes(), &catResp)
+	if len(catResp.Metas) != 2 || catResp.Metas[0].ID != "jf:bad-ids" || catResp.Metas[1].ID != "tt0133093" {
+		t.Fatalf("unexpected preferredStremioID results: %+v", catResp.Metas)
+	}
+
+	// Search queries stay sorted by SortName Ascending.
+	searchRec := httptest.NewRecorder()
+	mux.ServeHTTP(searchRec, httptest.NewRequest(http.MethodGet, "/"+user.ManifestToken+"/catalog/movie/finrelay-movies/search=good.json", nil))
+	if searchRec.Code != http.StatusOK || lastSortBy != "SortName" || lastSortOrder != "Ascending" {
+		t.Fatalf("search catalog sort = (%d, %q, %q), want (200, SortName, Ascending)", searchRec.Code, lastSortBy, lastSortOrder)
+	}
+
+	// Updating CatalogSort to release_date applies PremiereDate Descending on non-search rows.
+	if err := st.SetSetting(ctx, store.SettingCatalogSort, string(store.CatalogSortReleaseDate)); err != nil {
+		t.Fatalf("SetSetting catalog_sort: %v", err)
+	}
+	relRec := httptest.NewRecorder()
+	mux.ServeHTTP(relRec, httptest.NewRequest(http.MethodGet, "/"+user.ManifestToken+"/catalog/movie/finrelay-movies.json", nil))
+	if relRec.Code != http.StatusOK || lastSortBy != "PremiereDate" || lastSortOrder != "Descending" {
+		t.Fatalf("release_date catalog sort = (%d, %q, %q), want (200, PremiereDate, Descending)", relRec.Code, lastSortBy, lastSortOrder)
+	}
+
+	// /subtitles uses GetItem MediaSources without calling PlaybackInfo, keeps ass, drops sub.
+	subRec := httptest.NewRecorder()
+	mux.ServeHTTP(subRec, httptest.NewRequest(http.MethodGet, "/"+user.ManifestToken+"/subtitles/movie/jf:item-subs.json", nil))
+	if subRec.Code != http.StatusOK || playbackCalls.Load() != 0 {
+		t.Fatalf("subtitles = (%d, body=%s, playbackCalls=%d)", subRec.Code, subRec.Body.String(), playbackCalls.Load())
+	}
+	var subResp stremio.SubtitlesResponse
+	_ = json.Unmarshal(subRec.Body.Bytes(), &subResp)
+	if len(subResp.Subtitles) != 1 || subResp.Subtitles[0].Lang != "jpn" {
+		t.Fatalf("expected only jpn ass subtitle (sub dropped), got %+v", subResp.Subtitles)
 	}
 }
