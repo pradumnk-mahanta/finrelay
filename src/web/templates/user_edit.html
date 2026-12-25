@@ -30,10 +30,16 @@
       <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#edit-direct-manifest">Copy</button>
     </div>
     <p class="hint mt-sm">Returns direct Jellyfin URLs (for local LAN playback via AIOStreams Variants with Built-in Proxy off). Cannot access <code>/proxy/*</code> endpoints.</p>
-    <form method="post" action="/users/{{.EditUser.ID}}/direct-token/rotate" class="form-actions form-actions-end mt" data-confirm="Rotate Manifest Direct token? The previous URL will immediately return 404.">
-      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-      <button type="submit" class="btn btn-primary btn-uniform">Rotate Direct Token</button>
-    </form>
+    <div class="form-actions form-actions-end mt">
+      <form method="post" action="/users/{{.EditUser.ID}}/direct-token/disable" class="inline-form" data-confirm="Disable Manifest Direct? The URL will immediately return 404 and stay disabled across restarts.">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <button type="submit" class="btn btn-danger btn-uniform">Disable Direct Token</button>
+      </form>
+      <form method="post" action="/users/{{.EditUser.ID}}/direct-token/rotate" class="inline-form" data-confirm="Rotate Manifest Direct token? The previous URL will immediately return 404.">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <button type="submit" class="btn btn-primary btn-uniform">Rotate Direct Token</button>
+      </form>
+    </div>
     {{else}}
     <p class="hint">Generate a Direct manifest token for this user.</p>
     <form method="post" action="/users/{{.EditUser.ID}}/direct-token/rotate" class="form-actions form-actions-end mt">

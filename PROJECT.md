@@ -53,7 +53,7 @@ This document defines the architectural vision, core domain rules, security inva
   - `GET /{token}/catalog/{type}/{id}.json` and `GET /{token}/catalog/{type}/{id}/{extra}.json` (one catalog per accessible Jellyfin `movies`/`tvshows` view)
   - `GET /{token}/meta/{type}/{id}.json`
   - `GET /{token}/stream/{type}/{id}.json`
-  - `GET /{token}/subtitles/{type}/{id}.json` (`srt`/`vtt` text tracks only, ISO-639-2 normalized)
+  - `GET /{token}/subtitles/{type}/{id}.json` (text subtitle tracks — `srt`/`subrip`/`vtt`/`webvtt`/`ass`/`ssa`/`mov_text`, excluding `.sub` and bitmap codecs — ISO-639-2 normalized)
   - `POST /{token}/watch_state/push/{type}/{id}.json` (AIOStreams Watch State v2 push events)
 - CORS headers (`Access-Control-Allow-Origin: *`, `Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS`) are applied across delivery routes; JSON responses use `SetEscapeHTML(false)`.
 - Supported ID prefixes:
@@ -138,7 +138,8 @@ See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for the full language com
   - `FINRELAY_SECRET_KEY` (optional; auto-generated at `${FINRELAY_DATA_DIR}/master.key` if omitted)
   - `FINRELAY_LOG_LEVEL` (`debug`, `info`, `warn`, `error`; default `info`)
   - `FINRELAY_ADMIN_USER` / `FINRELAY_ADMIN_PASSWORD` (optional bootstrap credentials for headless first-run setup; password ≥ 8 chars)
-- **Dynamic Runtime Config in SQLite:** Jellyfin servers (Server Name + HTTP/HTTPS Server URL), users, encrypted Jellyfin tokens, dual manifest tokens (**Manifest Proxied** + **Manifest Direct**), catalog/search/subtitles/images toggles, stream name prefix, global **Delivery URL**, heartbeat interval, stop grace period, and live log level live in SQLite and update without restarts.
+  - `FINRELAY_TRUSTED_PROXIES` (optional comma-separated reverse proxy IPs/CIDRs allowed to supply `X-Forwarded-*` headers; empty by default)
+- **Dynamic Runtime Config in SQLite:** Jellyfin servers (Server Name + HTTP/HTTPS Server URL), users, encrypted Jellyfin tokens, dual manifest tokens (**Manifest Proxied** + **Manifest Direct**, with persistent disable support), catalog/search/subtitles/images toggles, stream name prefix, global **Delivery URL**, **Catalog Sort** (`Recently Added` / `Title A–Z` / `Release Date`), heartbeat interval, stop grace period, and live log level live in SQLite and update without restarts.
 - **Structured Logging:** JSON logs via `log/slog` to `stdout`, with `request_id` and redacted tokens/paths.
 - **Graceful Shutdown:** Handles `SIGINT`/`SIGTERM` — drains Delivery first, flushes active playback `Stopped` reports to Jellyfin within 15s, drains Admin, and closes SQLite cleanly.
 

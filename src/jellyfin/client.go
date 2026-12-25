@@ -18,12 +18,37 @@ import (
 const (
 	defaultHTTPTimeout = 20 * time.Second
 	maxJSONBodyBytes   = 16 << 20 // 16 MiB safeguard for JSON metadata responses
-	itemFieldsList     = "Overview,Genres,ProviderIds,ProductionYear,PremiereDate,CommunityRating,RunTimeTicks,ImageTags,BackdropImageTags,ParentLogoImageTag,ChildCount,MediaSources,SortName"
-	itemFieldsDetail   = "Overview,Genres,ProviderIds,ProductionYear,PremiereDate,CommunityRating,RunTimeTicks,People,ImageTags,BackdropImageTags,ParentLogoImageTag,MediaSources,Path,SeriesId,SeriesName,ParentIndexNumber,IndexNumber"
+	maxSafeRedirects   = 5
+	itemFieldsList     = "Overview,Genres,ProviderIds,ProductionYear,PremiereDate,DateCreated,CommunityRating,RunTimeTicks,ImageTags,BackdropImageTags,ParentLogoImageTag,ChildCount,MediaSources,SortName"
+	itemFieldsDetail   = "Overview,Genres,ProviderIds,ProductionYear,PremiereDate,DateCreated,CommunityRating,RunTimeTicks,People,ImageTags,BackdropImageTags,ParentLogoImageTag,MediaSources,Path,SeriesId,SeriesName,ParentIndexNumber,IndexNumber"
 	episodeFields      = "Overview,PremiereDate,ProductionYear,RunTimeTicks,ProviderIds,ImageTags,ParentIndexNumber,IndexNumber,SeriesId,SeriesName"
 	providerIndexPage  = 500
 	providerIndexMaxPg = 100
 )
+
+// SameOriginRedirectPolicy returns an http.Client CheckRedirect function that allows up to
+// maxRedirects redirects only within the same host and forbids https -> http downgrades.
+func SameOriginRedirectPolicy(maxRedirects int) func(req *http.Request, via []*http.Request) error {
+	if maxRedirects <= 0 {
+		maxRedirects = maxSafeRedirects
+	}
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxRedirects {
+			return fmt.Errorf("stopped after %d redirects", maxRedirects)
+		}
+		orig := via[0].URL
+		if !strings.EqualFold(req.URL.Host, orig.Host) {
+			return fmt.Errorf("blocked cross-host redirect to %q", req.URL.Host)
+		}
+		if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+			return fmt.Errorf("blocked redirect to unsupported scheme %q", req.URL.Scheme)
+		}
+		if orig.Scheme == "https" && req.URL.Scheme != "https" {
+			return errors.New("blocked https to http redirect downgrade")
+		}
+		return nil
+	}
+}
 
 // Client communicates with upstream Jellyfin servers using strictly per-user credentials.
 type Client struct {
@@ -32,12 +57,20 @@ type Client struct {
 }
 
 // NewClient constructs a Jellyfin HTTP client. If httpClient is nil, a sensible timeout default is used.
+// Caller-supplied clients are shallow-copied when adding the default redirect policy so caller state is never mutated.
 func NewClient(version string, httpClient *http.Client) *Client {
 	if version == "" {
 		version = "0.1.0-dev"
 	}
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+		httpClient = &http.Client{
+			Timeout:       defaultHTTPTimeout,
+			CheckRedirect: SameOriginRedirectPolicy(maxSafeRedirects),
+		}
+	} else if httpClient.CheckRedirect == nil {
+		cloned := *httpClient
+		cloned.CheckRedirect = SameOriginRedirectPolicy(maxSafeRedirects)
+		httpClient = &cloned
 	}
 	return &Client{
 		version:    sanitizeHeaderValue(version),
@@ -198,15 +231,29 @@ func (c *Client) getItemsAcrossParents(ctx context.Context, baseURL string, cred
 		}
 	}
 
+	desc := strings.EqualFold(strings.TrimSpace(q.SortOrder), "Descending")
+	sortBy := strings.TrimSpace(q.SortBy)
 	sort.Slice(merged, func(i, j int) bool {
-		a, b := merged[i].SortName, merged[j].SortName
-		if a == "" {
-			a = merged[i].Name
+		var cmp int
+		switch {
+		case strings.EqualFold(sortBy, "DateCreated"):
+			cmp = strings.Compare(merged[i].DateCreated, merged[j].DateCreated)
+		case strings.EqualFold(sortBy, "PremiereDate"):
+			cmp = strings.Compare(merged[i].PremiereDate, merged[j].PremiereDate)
+		default:
+			a, b := merged[i].SortName, merged[j].SortName
+			if a == "" {
+				a = merged[i].Name
+			}
+			if b == "" {
+				b = merged[j].Name
+			}
+			cmp = strings.Compare(strings.ToLower(a), strings.ToLower(b))
 		}
-		if b == "" {
-			b = merged[j].Name
+		if desc {
+			return cmp > 0
 		}
-		return strings.ToLower(a) < strings.ToLower(b)
+		return cmp < 0
 	})
 
 	total := len(merged)

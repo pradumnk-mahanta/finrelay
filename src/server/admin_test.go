@@ -9,9 +9,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/pradumnk-mahanta/finrelay/src/config"
@@ -27,12 +29,19 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 	var logLevel slog.LevelVar
 	logLevel.Set(slog.LevelInfo)
 
+	var (
+		authMu         sync.Mutex
+		lastAuthHeader string
+	)
 	mockJF := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/System/Info/Public":
 			_ = json.NewEncoder(w).Encode(jellyfin.PublicSystemInfo{ID: "srv-1", ServerName: "MockJF", Version: "10.10.3"})
 		case r.Method == http.MethodPost && r.URL.Path == "/Users/AuthenticateByName":
+			authMu.Lock()
+			lastAuthHeader = r.Header.Get("Authorization")
+			authMu.Unlock()
 			var body struct {
 				Username string `json:"Username"`
 				Pw       string `json:"Pw"`
@@ -72,19 +81,26 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 	}))
 	defer mockJF.Close()
 
-	cfg := &config.Config{DeliveryPort: 7000, AdminPort: 7001}
+	cfg := &config.Config{
+		DeliveryPort:   7000,
+		AdminPort:      7001,
+		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+	}
 	jfClient := jellyfin.NewClient("0.1.0-test", mockJF.Client())
 	res := resolver.New(jfClient, resolver.DefaultCacheTTL)
+	dCache := NewDeliveryCache(DefaultDeliveryCacheTTL, logger)
+	t.Cleanup(dCache.Wait)
 
-	deliveryMux := NewDeliveryMux(st, jfClient, res, nil, nil, logger, "0.1.0-test")
+	deliveryMux := NewDeliveryMuxWithOptions(st, jfClient, res, nil, nil, dCache, cfg.IsTrustedProxy, logger, "0.1.0-test")
 	adminMux, err := NewAdminMux(AdminDeps{
-		Config:   cfg,
-		Store:    st,
-		Jellyfin: jfClient,
-		Resolver: res,
-		LogLevel: &logLevel,
-		Logger:   logger,
-		Version:  "0.1.0-test",
+		Config:        cfg,
+		Store:         st,
+		Jellyfin:      jfClient,
+		Resolver:      res,
+		DeliveryCache: dCache,
+		LogLevel:      &logLevel,
+		Logger:        logger,
+		Version:       "0.1.0-test",
 	})
 	if err != nil {
 		t.Fatalf("NewAdminMux: %v", err)
@@ -177,10 +193,15 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 	if testRec.Code != http.StatusOK || !strings.Contains(testRec.Body.String(), `"server_name":"MockJF"`) {
 		t.Fatalf("test server = (%d, %s)", testRec.Code, testRec.Body.String())
 	}
+	badTestRec := apiDo(http.MethodPost, "/api/servers/test", `{"url":"http://user:pass@127.0.0.1:8096/?foo=bar"}`, true)
+	if badTestRec.Code != http.StatusBadRequest {
+		t.Fatalf("test server invalid URL = (%d, %s), want 400", badTestRec.Code, badTestRec.Body.String())
+	}
 
-	// 5. User creation authenticates against Jellyfin without leaking password or AccessToken.
+	// 5. User creation authenticates against Jellyfin without leaking password/AccessToken
+	//    and reuses the exact persisted DeviceId on both API and HTML form onboarding.
 	userRec := apiDo(http.MethodPost, "/api/users",
-		`{"server_id":"`+createdSrv.ID+`","display_name":"Alice","jellyfin_username":"alice","jellyfin_password":"jf-secret-pw","delivery_mode":"proxied"}`,
+		`{"server_id":"`+createdSrv.ID+`","display_name":"Alice","jellyfin_username":"alice","jellyfin_password":"jf-secret-pw"}`,
 		true,
 	)
 	if userRec.Code != http.StatusCreated {
@@ -189,12 +210,57 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 	if strings.Contains(userRec.Body.String(), "jf-secret-pw") || strings.Contains(userRec.Body.String(), "jf-alice-secret-token") {
 		t.Fatalf("user creation response leaked secrets: %s", userRec.Body.String())
 	}
+	if strings.Contains(userRec.Body.String(), `"delivery_mode"`) {
+		t.Fatalf("legacy delivery_mode should be omitted from user DTO: %s", userRec.Body.String())
+	}
 	var userDTO adminUserDTO
 	_ = json.Unmarshal(userRec.Body.Bytes(), &userDTO)
+	authMu.Lock()
+	apiAuthHeader := lastAuthHeader
+	authMu.Unlock()
+	if want := `DeviceId="` + userDTO.JellyfinDeviceID + `"`; !strings.Contains(apiAuthHeader, want) || userDTO.JellyfinDeviceID != "finrelay-"+userDTO.ID {
+		t.Fatalf("API onboarding DeviceId mismatch: header=%q persisted=%q id=%q", apiAuthHeader, userDTO.JellyfinDeviceID, userDTO.ID)
+	}
 	expectedDefaultBase := "http://" + net.JoinHostPort(defaultDeliveryHost(), strconv.Itoa(7000)) + "/"
 	if !strings.HasPrefix(userDTO.ManifestURL, expectedDefaultBase) {
 		t.Fatalf("unexpected default manifest URL: %s (want prefix %s)", userDTO.ManifestURL, expectedDefaultBase)
 	}
+
+	// Verify HTML form onboarding also sends the exact persisted DeviceId.
+	userForm := url.Values{
+		"csrf_token":        {loginPayload.CSRFToken},
+		"server_id":         {createdSrv.ID},
+		"display_name":      {"AliceForm"},
+		"jellyfin_username": {"alice"},
+		"jellyfin_password": {"jf-secret-pw"},
+		"show_catalog":      {"on"},
+		"enable_search":     {"on"},
+		"enable_subtitles":  {"on"},
+		"enable_images":     {"on"},
+	}
+	formReq := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(userForm.Encode()))
+	formReq.Host = "localhost:7001"
+	formReq.AddCookie(sessionCookie)
+	formReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	formRec := httptest.NewRecorder()
+	adminMux.ServeHTTP(formRec, formReq)
+	if formRec.Code != http.StatusSeeOther || formRec.Header().Get("Location") != "/users?msg=user_created" {
+		t.Fatalf("POST /users = (%d, %q)", formRec.Code, formRec.Header().Get("Location"))
+	}
+	allUsers, _ := st.ListUsers(ctx)
+	var formUser store.User
+	for _, candidate := range allUsers {
+		if candidate.DisplayName == "AliceForm" {
+			formUser = candidate
+		}
+	}
+	authMu.Lock()
+	formAuthHeader := lastAuthHeader
+	authMu.Unlock()
+	if formUser.ID == "" || !strings.Contains(formAuthHeader, `DeviceId="`+formUser.JellyfinDeviceID+`"`) || formUser.JellyfinDeviceID != "finrelay-"+formUser.ID {
+		t.Fatalf("form onboarding DeviceId mismatch: header=%q persisted=%q id=%q", formAuthHeader, formUser.JellyfinDeviceID, formUser.ID)
+	}
+	_ = st.DeleteUser(ctx, formUser.ID)
 
 	// 6. Library override route removed; built-in lookup tester rewrites host port to delivery :7000.
 	libRec := apiDo(http.MethodGet, "/api/users/"+userDTO.ID+"/libraries", "", false)
@@ -209,9 +275,14 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 		t.Fatalf("lookup = (%d, %s)", lookupRec.Code, lookupRec.Body.String())
 	}
 
-	// 7. Token rotation immediately invalidates old Delivery manifest URL.
+	// 7. Token rotation immediately invalidates old Delivery manifest URL even when cached.
 	uBefore, _ := st.GetUser(ctx, userDTO.ID)
 	oldToken := uBefore.ManifestToken
+	dWarm := httptest.NewRecorder()
+	deliveryMux.ServeHTTP(dWarm, httptest.NewRequest(http.MethodGet, "/"+oldToken+"/manifest.json", nil))
+	if dWarm.Code != http.StatusOK {
+		t.Fatalf("warm old token on delivery = %d, want 200", dWarm.Code)
+	}
 	rotRec := apiDo(http.MethodPost, "/api/users/"+userDTO.ID+"/rotate-token", "", true)
 	if rotRec.Code != http.StatusOK {
 		t.Fatalf("rotate token = (%d, %s)", rotRec.Code, rotRec.Body.String())
@@ -263,10 +334,10 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 		t.Fatalf("reauth = (%d, %s)", reauthRec.Code, reauthRec.Body.String())
 	}
 	setRec := apiDo(http.MethodPut, "/api/settings",
-		`{"default_delivery_base_url":"https://fr.example.com","playback_heartbeat_seconds":15,"playback_stop_grace_seconds":20,"log_level":"debug"}`,
+		`{"default_delivery_base_url":"https://fr.example.com","catalog_sort":"title","playback_heartbeat_seconds":15,"playback_stop_grace_seconds":20,"log_level":"debug"}`,
 		true,
 	)
-	if setRec.Code != http.StatusOK || logLevel.Level() != slog.LevelDebug {
+	if setRec.Code != http.StatusOK || logLevel.Level() != slog.LevelDebug || !strings.Contains(setRec.Body.String(), `"catalog_sort":"title"`) {
 		t.Fatalf("settings = (%d, %s), logLevel=%v", setRec.Code, setRec.Body.String(), logLevel.Level())
 	}
 
@@ -288,15 +359,41 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 		if page == "/servers" && (!strings.Contains(body, "Server Name") || !strings.Contains(body, "Server URL")) {
 			t.Errorf("GET /servers missing Server Name / Server URL labels")
 		}
-		if (page == "/users" || strings.HasSuffix(page, "/edit")) && (!strings.Contains(body, "Manifest Proxied") || !strings.Contains(body, "Manifest Direct")) {
+		if page == "/users" && !strings.Contains(body, "Manifest Proxied") {
+			t.Errorf("GET /users missing Manifest Proxied label")
+		}
+		if strings.HasSuffix(page, "/edit") && (!strings.Contains(body, "Manifest Proxied") || !strings.Contains(body, "Manifest Direct")) {
 			t.Errorf("GET %s missing Manifest Proxied / Manifest Direct labels", page)
+		}
+		if page == "/users" && strings.Contains(body, `id="direct-manifest-`+userDTO.ID+`"`) {
+			t.Errorf("GET /users should hide empty Manifest Direct input box when disabled")
+		}
+		if strings.HasSuffix(page, "/edit") && !strings.Contains(body, "Generate Direct Token") {
+			t.Errorf("GET %s missing Generate Direct Token button when disabled", page)
 		}
 		if (page == "/users" || strings.HasSuffix(page, "/edit")) && !strings.Contains(body, "SSL certificate") {
 			t.Errorf("GET %s missing SSL certificate info for images", page)
 		}
-		if page == "/settings" && (strings.Contains(body, "Public Delivery URL") || !strings.Contains(body, "Delivery URL") || !strings.Contains(body, "Log Level")) {
+		if page == "/settings" && (strings.Contains(body, "Public Delivery URL") || !strings.Contains(body, "Delivery URL") || !strings.Contains(body, "Log Level") || !strings.Contains(body, "Catalog Sort") || !strings.Contains(body, "Change Admin Password")) {
 			t.Errorf("GET /settings missing expected labels")
 		}
+	}
+
+	// Verify users.html shows Manifest Direct and user_edit.html shows Disable Direct Token when active.
+	_ = apiDo(http.MethodPost, "/api/users/"+userDTO.ID+"/direct-token", "", true)
+	usersEnabledReq := httptest.NewRequest(http.MethodGet, "/users", nil)
+	usersEnabledReq.AddCookie(sessionCookie)
+	usersEnabledRec := httptest.NewRecorder()
+	adminMux.ServeHTTP(usersEnabledRec, usersEnabledReq)
+	if !strings.Contains(usersEnabledRec.Body.String(), "Manifest Direct") || !strings.Contains(usersEnabledRec.Body.String(), `id="direct-manifest-`+userDTO.ID+`"`) {
+		t.Errorf("GET /users missing Manifest Direct box when enabled")
+	}
+	editReq := httptest.NewRequest(http.MethodGet, "/users/"+userDTO.ID+"/edit", nil)
+	editReq.AddCookie(sessionCookie)
+	editRec := httptest.NewRecorder()
+	adminMux.ServeHTTP(editRec, editReq)
+	if !strings.Contains(editRec.Body.String(), "Disable Direct Token") {
+		t.Errorf("GET user edit page missing Disable Direct Token button when enabled")
 	}
 
 	// Verify Manifest URL reflects Delivery URL once configured in settings.
@@ -307,7 +404,45 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 		t.Fatalf("expected ManifestURL using Delivery URL, got %q", updatedDTO.ManifestURL)
 	}
 
-	// 10. Rate limiter returns 429 after repeated failed login attempts.
+	// 10. Change Admin Password validates current password, revokes prior session, and issues a fresh one.
+	wrongPW := apiDo(http.MethodPost, "/api/auth/password", `{"current_password":"wrong","new_password":"brand-new-password","confirm_password":"brand-new-password"}`, true)
+	if wrongPW.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong current password = %d, want 401", wrongPW.Code)
+	}
+	okPW := apiDo(http.MethodPost, "/api/auth/password", `{"current_password":"strong-admin-pass","new_password":"brand-new-password","confirm_password":"brand-new-password"}`, true)
+	if okPW.Code != http.StatusOK {
+		t.Fatalf("change password = (%d, %s)", okPW.Code, okPW.Body.String())
+	}
+	if oldSessRec := apiDo(http.MethodGet, "/api/users", "", false); oldSessRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected old session revoked after password change, got %d", oldSessRec.Code)
+	}
+	newSessCookies := okPW.Result().Cookies()
+	if len(newSessCookies) == 0 {
+		t.Fatalf("expected fresh session cookie after password change")
+	}
+	newSessReq := httptest.NewRequest(http.MethodGet, "/api/users", nil)
+	newSessReq.AddCookie(newSessCookies[0])
+	newSessRec := httptest.NewRecorder()
+	adminMux.ServeHTTP(newSessRec, newSessReq)
+	if newSessRec.Code != http.StatusOK {
+		t.Fatalf("expected new session valid after password change, got %d", newSessRec.Code)
+	}
+
+	// 11. Trusted proxy clientIP walks X-Forwarded-For right-to-left (prevents leftmost spoofing).
+	xffReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
+	xffReq.RemoteAddr = "10.0.0.5:4321"
+	xffReq.Header.Set("X-Forwarded-For", "1.2.3.4, 203.0.113.9, 10.0.0.2")
+	if got := clientIP(xffReq, cfg.IsTrustedProxy); got != "203.0.113.9" {
+		t.Fatalf("clientIP right-to-left = %q, want 203.0.113.9", got)
+	}
+	untrustedReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
+	untrustedReq.RemoteAddr = "198.51.100.7:4321"
+	untrustedReq.Header.Set("X-Forwarded-For", "203.0.113.9")
+	if got := clientIP(untrustedReq, cfg.IsTrustedProxy); got != "198.51.100.7" {
+		t.Fatalf("clientIP untrusted remote = %q, want 198.51.100.7", got)
+	}
+
+	// 12. Rate limiter returns 429 after repeated failed login attempts.
 	var lastCode int
 	for i := 0; i < adminAuthRateLimit+2; i++ {
 		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"admin","password":"wrong"}`))

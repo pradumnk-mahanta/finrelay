@@ -34,28 +34,30 @@ const (
 
 // AdminDeps carries dependencies for the isolated Admin Dashboard server.
 type AdminDeps struct {
-	Config   *config.Config
-	Store    *store.Store
-	Jellyfin *jellyfin.Client
-	Resolver *resolver.Resolver
-	Tracker  *playback.Tracker
-	LogLevel *slog.LevelVar
-	Logger   *slog.Logger
-	Version  string
+	Config        *config.Config
+	Store         *store.Store
+	Jellyfin      *jellyfin.Client
+	Resolver      *resolver.Resolver
+	Tracker       *playback.Tracker
+	DeliveryCache *DeliveryCache
+	LogLevel      *slog.LevelVar
+	Logger        *slog.Logger
+	Version       string
 }
 
 type adminApp struct {
-	cfg        *config.Config
-	st         *store.Store
-	jf         *jellyfin.Client
-	res        *resolver.Resolver
-	tracker    *playback.Tracker
-	stremioSvc *stremio.Service
-	logLevel   *slog.LevelVar
-	logger     *slog.Logger
-	version    string
-	pages      map[string]*template.Template
-	limiter    *rateLimiter
+	cfg           *config.Config
+	st            *store.Store
+	jf            *jellyfin.Client
+	res           *resolver.Resolver
+	tracker       *playback.Tracker
+	deliveryCache *DeliveryCache
+	stremioSvc    *stremio.Service
+	logLevel      *slog.LevelVar
+	logger        *slog.Logger
+	version       string
+	pages         map[string]*template.Template
+	limiter       *rateLimiter
 }
 
 type adminContextKey string
@@ -108,16 +110,17 @@ func NewAdminMux(deps AdminDeps) (http.Handler, error) {
 	}
 
 	app := &adminApp{
-		cfg:      deps.Config,
-		st:       deps.Store,
-		jf:       deps.Jellyfin,
-		res:      deps.Resolver,
-		tracker:  deps.Tracker,
-		logLevel: deps.LogLevel,
-		logger:   deps.Logger,
-		version:  deps.Version,
-		pages:    pages,
-		limiter:  newRateLimiter(adminAuthRateLimit, adminAuthRateWindow),
+		cfg:           deps.Config,
+		st:            deps.Store,
+		jf:            deps.Jellyfin,
+		res:           deps.Resolver,
+		tracker:       deps.Tracker,
+		deliveryCache: deps.DeliveryCache,
+		logLevel:      deps.LogLevel,
+		logger:        deps.Logger,
+		version:       deps.Version,
+		pages:         pages,
+		limiter:       newRateLimiter(adminAuthRateLimit, adminAuthRateWindow),
 	}
 	app.stremioSvc = stremio.NewService(
 		app.jf,
@@ -131,10 +134,12 @@ func NewAdminMux(deps AdminDeps) (http.Handler, error) {
 			return v
 		},
 		func(ctx context.Context, userID string) {
+			app.deliveryCache.InvalidateUser(userID)
 			app.res.InvalidateUser(userID)
 			_ = app.st.SetUserAuthStatus(ctx, userID, store.AuthStatusExpired)
 		},
 	)
+	app.stremioSvc.SetTrustedProxyChecker(app.isTrustedProxy)
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticFS))))
@@ -149,6 +154,7 @@ func NewAdminMux(deps AdminDeps) (http.Handler, error) {
 
 	// Authenticated API endpoints
 	mux.HandleFunc("POST /api/auth/logout", app.requireAuth(true, app.handleAPILogout))
+	mux.HandleFunc("POST /api/auth/password", app.requireAuth(true, app.handleAPIChangePassword))
 	mux.HandleFunc("GET /api/sessions", app.requireAuth(true, app.handleAPISessions))
 
 	mux.HandleFunc("GET /api/servers", app.requireAuth(true, app.handleAPIServersList))
@@ -193,6 +199,7 @@ func NewAdminMux(deps AdminDeps) (http.Handler, error) {
 
 	mux.HandleFunc("GET /settings", app.requireAuth(false, app.handleSettingsPage))
 	mux.HandleFunc("POST /settings", app.requireAuth(false, app.handleSettingsFormSubmit))
+	mux.HandleFunc("POST /settings/password", app.requireAuth(false, app.handleSettingsPasswordSubmit))
 
 	// Styled 404 fallback on unknown HTML/API routes.
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -321,12 +328,12 @@ func (a *adminApp) issueSessionCookie(w http.ResponseWriter, r *http.Request, ad
 		MaxAge:   int(adminSessionTTL.Seconds()),
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   isHTTPSRequest(r),
+		Secure:   a.isHTTPSRequest(r),
 	})
 	return rawToken, nil
 }
 
-func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
+func (a *adminApp) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     adminSessionCookieName,
 		Value:    "",
@@ -334,20 +341,27 @@ func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   -1,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   isHTTPSRequest(r),
+		Secure:   a.isHTTPSRequest(r),
 	})
 }
 
-func isHTTPSRequest(r *http.Request) bool {
+func (a *adminApp) isTrustedProxy(addr string) bool {
+	return a.cfg != nil && a.cfg.IsTrustedProxy(addr)
+}
+
+func (a *adminApp) isHTTPSRequest(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
+	}
+	if !a.isTrustedProxy(r.RemoteAddr) {
+		return false
 	}
 	first, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
 	return strings.EqualFold(strings.TrimSpace(first), "https")
 }
 
 func (a *adminApp) checkAuthRateLimit(w http.ResponseWriter, r *http.Request, isAPI bool) bool {
-	if a.limiter.allow(clientIP(r)) {
+	if a.limiter.allow(clientIP(r, a.isTrustedProxy)) {
 		return true
 	}
 	w.Header().Set("Retry-After", "60")
@@ -389,6 +403,13 @@ func (a *adminApp) adminPort() int {
 	return config.DefaultAdminPort
 }
 
+func (a *adminApp) stopUserPlayback(ctx context.Context, userID string) {
+	if a.tracker == nil {
+		return
+	}
+	a.tracker.StopUser(ctx, userID)
+}
+
 func (a *adminApp) activeSessions() []playback.ActiveSessionSnapshot {
 	if a.tracker == nil {
 		return []playback.ActiveSessionSnapshot{}
@@ -397,24 +418,23 @@ func (a *adminApp) activeSessions() []playback.ActiveSessionSnapshot {
 }
 
 type adminUserDTO struct {
-	ID               string             `json:"id"`
-	ServerID         string             `json:"server_id"`
-	ServerName       string             `json:"server_name,omitempty"`
-	DisplayName      string             `json:"display_name"`
-	JellyfinUsername string             `json:"jellyfin_username"`
-	JellyfinUserID   string             `json:"jellyfin_user_id"`
-	JellyfinDeviceID string             `json:"jellyfin_device_id"`
-	AuthStatus       store.AuthStatus   `json:"auth_status"`
-	DeliveryMode     store.DeliveryMode `json:"delivery_mode"`
-	ShowCatalog      bool               `json:"show_catalog"`
-	EnableSearch     bool               `json:"enable_search"`
-	EnableSubtitles  bool               `json:"enable_subtitles"`
-	EnableImages     bool               `json:"enable_images"`
-	StreamNamePrefix string             `json:"stream_name_prefix,omitempty"`
-	Enabled          bool               `json:"enabled"`
-	LastSeenAt        *time.Time         `json:"last_seen_at,omitempty"`
-	ManifestURL       string             `json:"manifest_url"`
-	DirectManifestURL string             `json:"direct_manifest_url,omitempty"`
+	ID                string           `json:"id"`
+	ServerID          string           `json:"server_id"`
+	ServerName        string           `json:"server_name,omitempty"`
+	DisplayName       string           `json:"display_name"`
+	JellyfinUsername  string           `json:"jellyfin_username"`
+	JellyfinUserID    string           `json:"jellyfin_user_id"`
+	JellyfinDeviceID  string           `json:"jellyfin_device_id"`
+	AuthStatus        store.AuthStatus `json:"auth_status"`
+	ShowCatalog       bool             `json:"show_catalog"`
+	EnableSearch      bool             `json:"enable_search"`
+	EnableSubtitles   bool             `json:"enable_subtitles"`
+	EnableImages      bool             `json:"enable_images"`
+	StreamNamePrefix  string           `json:"stream_name_prefix,omitempty"`
+	Enabled           bool             `json:"enabled"`
+	LastSeenAt        *time.Time       `json:"last_seen_at,omitempty"`
+	ManifestURL       string           `json:"manifest_url"`
+	DirectManifestURL string           `json:"direct_manifest_url,omitempty"`
 }
 
 func defaultDeliveryHost() string {
@@ -446,7 +466,6 @@ func (a *adminApp) toUserDTO(u store.User, srvName string, globalDeliveryBase st
 		JellyfinUserID:    u.JellyfinUserID,
 		JellyfinDeviceID:  u.JellyfinDeviceID,
 		AuthStatus:        u.AuthStatus,
-		DeliveryMode:      u.DeliveryMode,
 		ShowCatalog:       u.ShowCatalog,
 		EnableSearch:      u.EnableSearch,
 		EnableSubtitles:   u.EnableSubtitles,

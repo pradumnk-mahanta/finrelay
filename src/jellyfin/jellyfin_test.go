@@ -386,13 +386,74 @@ func TestParseMediaSourceAndLanguages(t *testing.T) {
 	if ext, ok := NormalizeSubtitleCodec("ass"); !ok || ext != "srt" {
 		t.Errorf("ass => (%q, %v)", ext, ok)
 	}
+	if ext, ok := NormalizeSubtitleCodec("mov_text"); !ok || ext != "srt" {
+		t.Errorf("mov_text => (%q, %v)", ext, ok)
+	}
+	if _, ok := NormalizeSubtitleCodec("sub"); ok {
+		t.Errorf("sub (ambiguous VobSub) should be rejected")
+	}
 	if _, ok := NormalizeSubtitleCodec("pgssub"); ok {
 		t.Errorf("pgssub should be rejected")
+	}
+	if _, ok := NormalizeSubtitleCodec("dvdsub"); ok {
+		t.Errorf("dvdsub should be rejected")
 	}
 	if got := NormalizeLangISO6392("", "fr-CA"); got != "fre" {
 		t.Errorf("fr-CA => %q, want fre", got)
 	}
 	if got := NormalizeLangISO6392("", "", "Unknown Track"); got != "und" {
 		t.Errorf("unknown => %q, want und", got)
+	}
+}
+
+func TestParseMediaSourceSkipsCoverArtAndPrefersDefaultAudio(t *testing.T) {
+	ms := MediaSource{
+		Path:      "/anime/Show.S01E01.mkv",
+		Container: "mkv",
+		MediaStreams: []MediaStream{
+			{Index: 0, Type: "Video", Codec: "mjpeg", Width: 600, Height: 900},
+			{Index: 1, Type: "Video", Codec: "hevc", Width: 1920, Height: 1080, BitDepth: 10},
+			{Index: 2, Type: "Audio", Codec: "aac", Channels: 2, Language: "eng", IsDefault: false},
+			{Index: 3, Type: "Audio", Codec: "flac", Channels: 6, Language: "jpn", IsDefault: true},
+			{Index: 4, Type: "Subtitle", Codec: "sub", Language: "eng"},
+			{Index: 5, Type: "Subtitle", Codec: "ass", Language: "eng"},
+		},
+	}
+	info := ParseMediaSource(ms, "fallback")
+	if info.VideoCodec != "HEVC" || info.Resolution != "1080p" || info.BitDepth != 10 {
+		t.Fatalf("expected cover art skipped, got video=%+v", info)
+	}
+	if info.AudioCodecTag != "FLAC" || info.AudioChannels != "5.1" {
+		t.Fatalf("expected default audio selected, got audio=(%s, %s)", info.AudioCodecTag, info.AudioChannels)
+	}
+	if strings.Join(info.AudioLanguages, ",") != "eng,jpn" {
+		t.Fatalf("expected all audio languages preserved, got %v", info.AudioLanguages)
+	}
+	if strings.Join(info.SubtitleLanguages, ",") != "eng" {
+		t.Fatalf("expected ass subtitle kept and sub dropped, got %v", info.SubtitleLanguages)
+	}
+}
+
+func TestSameOriginRedirectPolicy(t *testing.T) {
+	policy := SameOriginRedirectPolicy(2)
+	orig, _ := http.NewRequest(http.MethodGet, "https://jf.example.com/Videos/1/stream", nil)
+
+	sameHost, _ := http.NewRequest(http.MethodGet, "https://jf.example.com/jellyfin/Videos/1/stream", nil)
+	if err := policy(sameHost, []*http.Request{orig}); err != nil {
+		t.Fatalf("same-host https redirect rejected: %v", err)
+	}
+
+	crossHost, _ := http.NewRequest(http.MethodGet, "http://169.254.169.254/latest/meta-data", nil)
+	if err := policy(crossHost, []*http.Request{orig}); err == nil {
+		t.Fatalf("expected cross-host redirect blocked")
+	}
+
+	downgrade, _ := http.NewRequest(http.MethodGet, "http://jf.example.com/Videos/1/stream", nil)
+	if err := policy(downgrade, []*http.Request{orig}); err == nil {
+		t.Fatalf("expected https->http downgrade blocked")
+	}
+
+	if err := policy(sameHost, []*http.Request{orig, sameHost}); err == nil {
+		t.Fatalf("expected redirect limit enforced")
 	}
 }

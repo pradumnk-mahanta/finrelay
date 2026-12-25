@@ -90,7 +90,9 @@ func run() error {
 
 	jfClient := jellyfin.NewClient(appVersion, nil)
 	idResolver := resolver.New(jfClient, resolver.DefaultCacheTTL)
+	deliveryCache := server.NewDeliveryCache(server.DefaultDeliveryCacheTTL, logger)
 	onUnauthorized := func(uctx context.Context, userID string) {
+		deliveryCache.InvalidateUser(userID)
 		idResolver.InvalidateUser(userID)
 		if err := st.SetUserAuthStatus(uctx, userID, store.AuthStatusExpired); err != nil {
 			logger.Warn("mark user auth status expired", "user_id", userID, "error", err)
@@ -117,16 +119,17 @@ func run() error {
 	})
 	proxySvc := proxy.NewService(appVersion, nil, tracker, onUnauthorized, logger)
 
-	deliverySrv := server.NewDeliveryServer(cfg, st, jfClient, idResolver, tracker, proxySvc, logger, appVersion)
+	deliverySrv := server.NewDeliveryServer(cfg, st, jfClient, idResolver, tracker, proxySvc, deliveryCache, logger, appVersion)
 	adminSrv, err := server.NewAdminServer(server.AdminDeps{
-		Config:   cfg,
-		Store:    st,
-		Jellyfin: jfClient,
-		Resolver: idResolver,
-		Tracker:  tracker,
-		LogLevel: &logLevel,
-		Logger:   logger,
-		Version:  appVersion,
+		Config:        cfg,
+		Store:         st,
+		Jellyfin:      jfClient,
+		Resolver:      idResolver,
+		Tracker:       tracker,
+		DeliveryCache: deliveryCache,
+		LogLevel:      &logLevel,
+		Logger:        logger,
+		Version:       appVersion,
 	})
 	if err != nil {
 		return fmt.Errorf("build admin server: %w", err)
@@ -167,6 +170,7 @@ func run() error {
 		}
 	}
 	tracker.Shutdown(shutdownCtx)
+	deliveryCache.Wait()
 	if err := adminSrv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("shutdown admin server", "error", err)
 		if runErr == nil {
@@ -194,7 +198,11 @@ func bootstrapAdmin(ctx context.Context, cfg *config.Config, st *store.Store, lo
 	if err != nil {
 		return err
 	}
-	acc, err := st.CreateAdminAccount(ctx, cfg.AdminUser, hash)
+	acc, err := st.CreateFirstAdminAccount(ctx, cfg.AdminUser, hash)
+	if errors.Is(err, store.ErrConflict) {
+		logger.Debug("admin account already exists; skipping env bootstrap")
+		return nil
+	}
 	if err != nil {
 		return err
 	}

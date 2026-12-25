@@ -3,6 +3,8 @@ package server
 import (
 	"net"
 	"net/http"
+	"net/netip"
+	"strings"
 	"sync"
 	"time"
 )
@@ -62,13 +64,42 @@ func (rl *rateLimiter) allow(key string) bool {
 	return true
 }
 
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil && host != "" {
-		return host
+// clientIP extracts the client IP for rate limiting. Only when r.RemoteAddr matches a
+// trusted proxy does it inspect X-Forwarded-For, walking right-to-left to skip trusted hops
+// and prevent leftmost-value spoofing.
+func clientIP(r *http.Request, isTrustedProxy func(addr string) bool) string {
+	remoteHost := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
+		remoteHost = host
 	}
-	if r.RemoteAddr != "" {
-		return r.RemoteAddr
+	if isTrustedProxy != nil && isTrustedProxy(r.RemoteAddr) {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			var fallback string
+			for i := len(parts) - 1; i >= 0; i-- {
+				candidate := strings.TrimSpace(parts[i])
+				if candidate == "" {
+					continue
+				}
+				ip, err := netip.ParseAddr(candidate)
+				if err != nil {
+					continue
+				}
+				canonical := ip.Unmap().String()
+				if fallback == "" {
+					fallback = canonical
+				}
+				if !isTrustedProxy(canonical) {
+					return canonical
+				}
+			}
+			if fallback != "" {
+				return fallback
+			}
+		}
+	}
+	if remoteHost != "" {
+		return remoteHost
 	}
 	return "unknown"
 }

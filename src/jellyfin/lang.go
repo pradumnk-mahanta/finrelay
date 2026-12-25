@@ -91,12 +91,14 @@ func NormalizeLangISO6392(candidates ...string) string {
 }
 
 // NormalizeSubtitleCodec filters Jellyfin subtitle codecs to text formats Stremio plays
-// and maps them to proxy-allowlisted extensions ("srt" or "vtt").
+// and maps them to proxy-allowlisted extensions ("srt" or "vtt"). Jellyfin converts text
+// ass/ssa/mov_text tracks to .srt on demand; ambiguous .sub (often bitmap VobSub) and
+// explicit bitmap formats (pgssub, dvdsub, dvbsub, etc.) are excluded.
 func NormalizeSubtitleCodec(codec string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(codec)) {
 	case "vtt", "webvtt":
 		return "vtt", true
-	case "srt", "subrip", "ass", "ssa", "sub", "mov_text":
+	case "srt", "subrip", "ass", "ssa", "mov_text":
 		return "srt", true
 	default:
 		return "", false

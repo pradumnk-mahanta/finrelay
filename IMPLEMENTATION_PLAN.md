@@ -200,7 +200,8 @@ All routes use `withCORS` (`Access-Control-Allow-Origin: *`, `Access-Control-All
 2. **`GET /{token}/catalog/{type}/{id}.json` & `GET /{token}/catalog/{type}/{id}/{extra}.json`**
    - Reads raw final path segment from `r.URL.EscapedPath()` before `url.ParseQuery` so encoded `&` / `+` in search terms survive intact.
    - Queries `GetItems` scoped strictly to the user's Jellyfin permissions (`StartIndex=skip`, `Limit=100`, optional `ParentIDs` for library catalogs).
-   - Emits `preferredStremioID`: `imdb` (`tt...`) → `tmdb:<id>` → `tvdb:<id>` → fallback `jf:<itemId>`.
+   - Emits `preferredStremioID`: validated `imdb` (`tt...`) → `tmdb:<id>` → `tvdb:<id>` → fallback `jf:<itemId>`.
+   - Orders non-search catalogs according to Global Settings **Catalog Sort** (`DateCreated DESC` default, `SortName ASC`, or `PremiereDate DESC`); keeps search queries sorted alphabetically.
    - Omits `poster`, `logo`, and `background` when `enable_images` is false.
 
 3. **`GET /{token}/meta/{type}/{id}.json`**
@@ -218,7 +219,8 @@ All routes use `withCORS` (`Access-Control-Allow-Origin: *`, `Access-Control-All
      - `url`: `/proxy/stream/{itemId}/{mediaSourceId}` (**Manifest Proxied**) or `{srv.URL}/Videos/{itemId}/stream?static=true&mediaSourceId=...&api_key=...&DeviceId=...&PlaySessionId=...` (**Manifest Direct**)
 
 5. **`GET /{token}/subtitles/{type}/{id}.json`**
-   - Emits only text subtitle codecs `srt` and `vtt` (normalizing `subrip`/`webvtt`; image codecs like `pgssub` are skipped).
+   - Prefers `GetItem` (`Fields=...,MediaSources`) to avoid allocating unused `PlaySessionId`s, falling back to `GetPlaybackInfo` only when `MediaSources` is empty.
+   - Emits text subtitle codecs (`srt`/`subrip`/`vtt`/`webvtt`/`ass`/`ssa`/`mov_text`); drops `.sub` (bitmap VobSub risk) and explicit bitmap codecs like `pgssub`/`dvdsub`/`dvbsub`.
    - Normalizes language to ISO-639-2 with `-forced` / `-sdh` ID suffixes.
 
 6. **`POST /{token}/watch_state/push/{type}/{id}.json`** *(AIOStreams Watch State v2 push)*
@@ -429,7 +431,7 @@ The table below tracks every deliberate change made between the original bluepri
 | 6 | **Image Toggle & SSL Handling** | Always emit image URLs | Added per-user `enable_images` (migration `002`, default `true`). When off, catalog/meta/episode image URLs are omitted and `/proxy/image/*` returns `404`. Added UI hints explaining HTTPS/SSL requirement (and documented AIOStreams `JELLYFIN_IMAGE_DELIVERY=relay`). | Prevents mixed-content/`NS_ERROR_GENERAL` errors when HTTPS web UIs cannot reach plain HTTP image hosts. |
 | 7 | **Branding & Logo** | Plain server/prefix manifest name, no logo endpoint | Manifest name is `FinRelay · <ServerName>` (with ` (Direct)` suffix on Direct alias); Jellyfin `Client`/`Device` are both `"FinRelay"`; embedded 256×256 PNG served at `GET|HEAD /logo.png` & `/static/logo.png` (favicon + topbar). `manifest.logo` uses `{deliveryBase}/logo.png` over HTTPS and falls back to `raw.githubusercontent.com/.../logo.png` over HTTP. | Clean identity inside AIOStreams/Stremio and works in HTTPS web UIs even when FinRelay runs on plain HTTP inside Docker. |
 | 8 | **AIOStreams Stream Metadata** | Basic filename/videoSize/description | Added `behaviorHints.duration` (seconds) and `behaviorHints.folderName` (`<stem>.<missingProbedTags>`, `DDP` for EAC3, atomic `DTS-HD.MA`/`DTS-X`), `BitDepth`, unambiguous flag emojis strictly on the audio line (omitting `tam`/`tel`/`cat`, never on `Subs:`), and `SetEscapeHTML(false)` JSON encoding. | Matches AIOStreams' `StreamParser` / `FileParser` rules so filters, formatters, and bitrate/duration calculations work cleanly without corrupting filename identity. |
-| 9 | **Subtitle Codecs** | `srt`, `subrip`, `vtt`, `webvtt`, `ass`, `ssa`, `sub` | Strictly allowlists `srt` and `vtt` (normalizing `subrip`/`webvtt`; drops `ass`/`ssa`/`sub` and image codecs like `pgssub`). | Keeps browser/Stremio subtitle playback reliable without unsupported formats or transcoding. |
+| 9 | **Subtitle Codecs** | `srt`, `subrip`, `vtt`, `webvtt`, `ass`, `ssa`, `sub` | Keeps text formats `srt`, `subrip`, `vtt`, `webvtt`, `ass`, `ssa`, `mov_text` (Jellyfin converts embedded text tracks to `.srt` on demand); drops `.sub` (bitmap VobSub risk) and explicit bitmap codecs (`pgssub`, `dvdsub`, `dvbsub`, etc.). | Preserves real-world anime (`ass`/`ssa`) and MP4 (`mov_text`) subtitles while avoiding broken bitmap tracks. |
 | 10 | **Watch State v2 Push** | Deferred / Direct Mode had no FinRelay tracking | Implemented AIOStreams `watch_state` v2 push (`POST /{token}/watch_state/push/{type}/{id}.json`) with 24h dedupe, two-id-space `ids` map resolution, in-place upgrade of Proxied sessions, and 4h idle timeout. | Enables live Overview & Jellyfin tracking for Jellyfin-client playback in AIOStreams even in Direct Mode. (`watchState.pull` remains backlog.) |
 | 11 | **Dashboard Frontend** | Go `html/template` + HTMX | Go `html/template` + minimal vanilla `static/app.js` + `static/style.css` with strict CSP (no `unsafe-inline`), zero third-party JS dependencies, top-right pill toggle, uniform bottom-right action buttons, and 5s `/api/sessions` polling. | Simpler, zero external CDN/runtime dependency, strict CSP compliance. |
 | 12 | **Repo Layout & Go Version** | `cmd/` + `internal/` on Go `1.23+` | `main.go` at repo root, packages under `src/`, co-located `*_test.go` files, Go `1.26.0`, `modernc.org/sqlite v1.64.0`, `golang.org/x/crypto v0.62.0`. | Matches user preference for flatter root/src layout and current dependency requirements. |

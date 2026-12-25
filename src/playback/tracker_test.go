@@ -236,3 +236,135 @@ func TestTrackerShutdownAndUnauthorized(t *testing.T) {
 		t.Fatalf("expected Shutdown to flush Stopped report, got %+v", *events)
 	}
 }
+
+func TestTrackerTailProbeWatchStateCollisionFastStopAndStopUser(t *testing.T) {
+	mock, events, mu := newMockPlaybackJF(t, "")
+	jf := jellyfin.NewClient("test", mock.Client())
+	tr := NewTracker(jf, Options{
+		ActivationBytes: 100,
+		Heartbeat:       func() time.Duration { return 5 * time.Second },
+		StopGrace:       func() time.Duration { return 30 * time.Second },
+		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	defer tr.Shutdown(context.Background())
+
+	srv := &store.JellyfinServer{ID: "s1", URL: mock.URL}
+	user := &store.User{
+		ID: "u-race", DisplayName: "Race",
+		JellyfinUserID: "jf-race", JellyfinAccessToken: "tok", JellyfinDeviceID: "d-race",
+		DeliveryMode: store.DeliveryModeProxied,
+	}
+
+	// 1. Tail probe (>= 90% of totalBytes, < 2 MiB) must NOT jump progress to ~100%.
+	h1 := tr.BeginStream(StreamTarget{User: user, Server: srv, ItemID: "i-tail", MediaSourceID: "ms1", RangeStart: 0})
+	h1.AddBytes(500)
+	waitFor(t, time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(*events) >= 1 && (*events)[0].Path == "/Sessions/Playing"
+	}, "i-tail Playing")
+
+	tail := tr.BeginStream(StreamTarget{User: user, Server: srv, ItemID: "i-tail", MediaSourceID: "ms1", RangeStart: 9500})
+	tail.AddBytes(200)
+	tail.Close()
+	snap := tr.ListActiveSessions()
+	if len(snap) != 1 || snap[0].ProgressPercent > 50 {
+		t.Fatalf("tail probe jumped progress erroneously: %+v", snap)
+	}
+
+	// StopUser immediately clears active session and emits Stopped.
+	tr.StopUser(context.Background(), user.ID)
+	h1.Close()
+	if got := tr.ListActiveSessions(); len(got) != 0 {
+		t.Fatalf("expected StopUser to clear session, got %+v", got)
+	}
+	// Calling StopUser when idle is a no-op.
+	tr.StopUser(context.Background(), user.ID)
+
+	// 2. watch_state start followed by Proxied stream adopts MediaSourceID without stopping or overwriting position.
+	posMs := int64(300_000) // 30% of 1000s
+	durMs := int64(1_000_000)
+	if err := tr.ReportExternalEvent(context.Background(), ExternalPlaybackEvent{
+		EventID: "ws-start-adopt", Event: "start", User: user, Server: srv, ItemID: "i-adopt",
+		PositionMs: &posMs, DurationMs: &durMs,
+	}); err != nil {
+		t.Fatalf("ReportExternalEvent start: %v", err)
+	}
+	waitFor(t, time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, e := range *events {
+			if e.Path == "/Sessions/Playing" && e.Report.ItemID == "i-adopt" {
+				return true
+			}
+		}
+		return false
+	}, "i-adopt Playing")
+
+	mu.Lock()
+	startsBefore := 0
+	for _, e := range *events {
+		if e.Path == "/Sessions/Playing" && e.Report.ItemID == "i-adopt" {
+			startsBefore++
+		}
+	}
+	mu.Unlock()
+
+	hAdopt := tr.BeginStream(StreamTarget{User: user, Server: srv, ItemID: "i-adopt", MediaSourceID: "ms1", RangeStart: 9000})
+	hAdopt.AddBytes(500)
+	hAdopt.Close()
+
+	active := tr.ListActiveSessions()
+	if len(active) != 1 || active[0].MediaSourceID != "ms1" || active[0].Source != "watch_state" {
+		t.Fatalf("expected watch_state session to adopt ms1 without collision, got %+v", active)
+	}
+	if active[0].ProgressPercent < 29 || active[0].ProgressPercent > 35 {
+		t.Fatalf("expected exact watch_state progress preserved (~30%%), got %.2f%%", active[0].ProgressPercent)
+	}
+	mu.Lock()
+	startsAfter := 0
+	for _, e := range *events {
+		if e.Path == "/Sessions/Playing" && e.Report.ItemID == "i-adopt" {
+			startsAfter++
+		}
+	}
+	mu.Unlock()
+	if startsAfter != startsBefore {
+		t.Fatalf("expected no duplicate Playing report on watch_state->proxy adoption (%d vs %d)", startsAfter, startsBefore)
+	}
+
+	// 3. Fast start -> stop never sends Stopped before Playing.
+	fastUser := &store.User{
+		ID: "u-fast", DisplayName: "Fast",
+		JellyfinUserID: "jf-fast", JellyfinAccessToken: "tok", JellyfinDeviceID: "d-fast",
+	}
+	mu.Lock()
+	*events = nil
+	mu.Unlock()
+
+	_ = tr.ReportExternalEvent(context.Background(), ExternalPlaybackEvent{
+		EventID: "fast-start", Event: "start", User: fastUser, Server: srv, ItemID: "i-fast", PositionMs: &posMs, DurationMs: &durMs,
+	})
+	_ = tr.ReportExternalEvent(context.Background(), ExternalPlaybackEvent{
+		EventID: "fast-stop", Event: "stop", User: fastUser, Server: srv, ItemID: "i-fast", PositionMs: &posMs, DurationMs: &durMs,
+	})
+	time.Sleep(80 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	stopIdx, startIdx := -1, -1
+	for i, e := range *events {
+		if e.Report.ItemID != "i-fast" {
+			continue
+		}
+		if e.Path == "/Sessions/Playing/Stopped" && stopIdx == -1 {
+			stopIdx = i
+		}
+		if e.Path == "/Sessions/Playing" && startIdx == -1 {
+			startIdx = i
+		}
+	}
+	if startIdx != -1 && stopIdx != -1 && stopIdx < startIdx {
+		t.Fatalf("Stopped arrived before Playing: %+v", *events)
+	}
+}

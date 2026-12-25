@@ -63,6 +63,7 @@ var flashMessages = map[string]string{
 	"user_reauthed":  "Jellyfin credentials refreshed.",
 	"user_deleted":   "User deleted.",
 	"settings_saved": "Global settings saved.",
+	"password_saved": "Admin password updated. Other sessions have been signed out.",
 }
 
 var errorMessages = map[string]string{
@@ -75,6 +76,9 @@ var errorMessages = map[string]string{
 	"user_jf_unreachable":  "Could not reach the selected Jellyfin server.",
 	"user_invalid":         "Invalid user details or URL override.",
 	"settings_invalid":     "Invalid settings values. Please check URLs and numeric bounds.",
+	"password_wrong":       "Current password is incorrect.",
+	"password_invalid":     "New password must be at least 8 characters.",
+	"password_mismatch":    "New passwords do not match.",
 }
 
 func (a *adminApp) basePageData(r *http.Request, title, nav string) pageData {
@@ -164,7 +168,7 @@ func (a *adminApp) handleSetupSubmit(w http.ResponseWriter, r *http.Request) {
 		a.renderError(w, r, http.StatusInternalServerError, "Error", "Failed to hash admin password.")
 		return
 	}
-	acc, err := a.st.CreateAdminAccount(r.Context(), username, hash)
+	acc, err := a.st.CreateFirstAdminAccount(r.Context(), username, hash)
 	if err != nil {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
@@ -225,7 +229,7 @@ func (a *adminApp) handleLogoutSubmit(w http.ResponseWriter, r *http.Request) {
 	if tok := currentSessionTokenFromCtx(r.Context()); tok != "" {
 		_ = a.st.DeleteAdminSession(r.Context(), tok)
 	}
-	clearSessionCookie(w, r)
+	a.clearSessionCookie(w, r)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
@@ -271,7 +275,8 @@ func (a *adminApp) handleServerFormCreate(w http.ResponseWriter, r *http.Request
 
 func (a *adminApp) handleServerFormUpdate(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
-	_, err := a.st.UpdateServer(r.Context(), r.PathValue("id"), store.ServerInput{
+	id := r.PathValue("id")
+	_, err := a.st.UpdateServer(r.Context(), id, store.ServerInput{
 		Name:      r.PostFormValue("name"),
 		URL:       r.PostFormValue("url"),
 		IsDefault: r.PostFormValue("is_default") == "on",
@@ -280,11 +285,13 @@ func (a *adminApp) handleServerFormUpdate(w http.ResponseWriter, r *http.Request
 		http.Redirect(w, r, "/servers?err=server_invalid", http.StatusSeeOther)
 		return
 	}
+	a.deliveryCache.InvalidateServer(id)
 	http.Redirect(w, r, "/servers?msg=server_saved", http.StatusSeeOther)
 }
 
 func (a *adminApp) handleServerFormDelete(w http.ResponseWriter, r *http.Request) {
-	err := a.st.DeleteServer(r.Context(), r.PathValue("id"))
+	id := r.PathValue("id")
+	err := a.st.DeleteServer(r.Context(), id)
 	if isDuplicateOrConflict(err) {
 		http.Redirect(w, r, "/servers?err=server_has_users", http.StatusSeeOther)
 		return
@@ -293,6 +300,7 @@ func (a *adminApp) handleServerFormDelete(w http.ResponseWriter, r *http.Request
 		http.Redirect(w, r, "/servers?err=server_invalid", http.StatusSeeOther)
 		return
 	}
+	a.deliveryCache.InvalidateServer(id)
 	http.Redirect(w, r, "/servers?msg=server_deleted", http.StatusSeeOther)
 }
 
@@ -331,13 +339,13 @@ func (a *adminApp) handleUserFormCreate(w http.ResponseWriter, r *http.Request) 
 	if displayName == "" {
 		displayName = jfUser
 	}
-	deviceID, err := crypto.NewUUID()
+	userID, err := crypto.NewUUID()
 	if err != nil {
 		http.Redirect(w, r, "/users?err=user_invalid", http.StatusSeeOther)
 		return
 	}
 
-	auth, err := a.jf.AuthenticateByName(ctx, srv.URL, "finrelay-auth-"+deviceID, "FinRelay", jfUser, jfPass)
+	auth, err := a.jf.AuthenticateByName(ctx, srv.URL, store.DeviceIDForUser(userID), "FinRelay", jfUser, jfPass)
 	jfPass = ""
 	if err != nil {
 		if errors.Is(err, jellyfin.ErrUnauthorized) {
@@ -349,6 +357,7 @@ func (a *adminApp) handleUserFormCreate(w http.ResponseWriter, r *http.Request) 
 	}
 
 	_, err = a.st.CreateUser(ctx, store.CreateUserInput{
+		ID:                  userID,
 		ServerID:            srv.ID,
 		DisplayName:         displayName,
 		JellyfinUsername:    auth.Username,
@@ -412,7 +421,11 @@ func (a *adminApp) handleUserFormUpdate(w http.ResponseWriter, r *http.Request) 
 		http.Redirect(w, r, "/users/"+id+"/edit?err=user_invalid", http.StatusSeeOther)
 		return
 	}
+	a.deliveryCache.InvalidateUser(id)
 	a.res.InvalidateUser(id)
+	if r.PostFormValue("enabled") != "on" {
+		a.stopUserPlayback(r.Context(), id)
+	}
 	http.Redirect(w, r, "/users/"+id+"/edit?msg=user_saved", http.StatusSeeOther)
 }
 
@@ -422,7 +435,9 @@ func (a *adminApp) handleUserFormRotate(w http.ResponseWriter, r *http.Request) 
 		http.Redirect(w, r, "/users?err=user_invalid", http.StatusSeeOther)
 		return
 	}
+	a.deliveryCache.InvalidateUser(id)
 	a.res.InvalidateUser(id)
+	a.stopUserPlayback(r.Context(), id)
 	http.Redirect(w, r, "/users/"+id+"/edit?msg=token_rotated", http.StatusSeeOther)
 }
 
@@ -432,6 +447,7 @@ func (a *adminApp) handleUserFormDirectRotate(w http.ResponseWriter, r *http.Req
 		http.Redirect(w, r, "/users?err=user_invalid", http.StatusSeeOther)
 		return
 	}
+	a.deliveryCache.InvalidateUser(id)
 	a.res.InvalidateUser(id)
 	http.Redirect(w, r, "/users/"+id+"/edit?msg=direct_token_rotated", http.StatusSeeOther)
 }
@@ -442,6 +458,7 @@ func (a *adminApp) handleUserFormDirectDisable(w http.ResponseWriter, r *http.Re
 		http.Redirect(w, r, "/users?err=user_invalid", http.StatusSeeOther)
 		return
 	}
+	a.deliveryCache.InvalidateUser(id)
 	a.res.InvalidateUser(id)
 	http.Redirect(w, r, "/users/"+id+"/edit?msg=direct_token_disabled", http.StatusSeeOther)
 }
@@ -479,17 +496,21 @@ func (a *adminApp) handleUserFormReauth(w http.ResponseWriter, r *http.Request) 
 		http.Redirect(w, r, "/users/"+id+"/edit?err=user_invalid", http.StatusSeeOther)
 		return
 	}
+	a.deliveryCache.InvalidateUser(id)
 	a.res.InvalidateUser(id)
 	http.Redirect(w, r, "/users/"+id+"/edit?msg=user_reauthed", http.StatusSeeOther)
 }
 
 func (a *adminApp) handleUserFormDelete(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	id := r.PathValue("id")
-	if err := a.st.DeleteUser(r.Context(), id); err != nil {
+	if err := a.st.DeleteUser(ctx, id); err != nil {
 		http.Redirect(w, r, "/users?err=user_invalid", http.StatusSeeOther)
 		return
 	}
+	a.deliveryCache.InvalidateUser(id)
 	a.res.InvalidateUser(id)
+	a.stopUserPlayback(ctx, id)
 	http.Redirect(w, r, "/users?msg=user_deleted", http.StatusSeeOther)
 }
 
@@ -513,6 +534,7 @@ func (a *adminApp) handleSettingsFormSubmit(w http.ResponseWriter, r *http.Reque
 	in := store.AppSettings{
 		DefaultDeliveryMode:     store.DeliveryModeProxied,
 		DefaultDeliveryBaseURL:  r.PostFormValue("default_delivery_base_url"),
+		CatalogSort:             store.CatalogSort(strings.ToLower(strings.TrimSpace(r.PostFormValue("catalog_sort")))),
 		PlaybackHeartbeatSecond: hb,
 		PlaybackStopGraceSecond: grace,
 		LogLevel:                r.PostFormValue("log_level"),
@@ -521,6 +543,55 @@ func (a *adminApp) handleSettingsFormSubmit(w http.ResponseWriter, r *http.Reque
 		http.Redirect(w, r, "/settings?err=settings_invalid", http.StatusSeeOther)
 		return
 	}
+	a.deliveryCache.InvalidateSettings()
 	a.applyLogLevel(in.LogLevel)
 	http.Redirect(w, r, "/settings?msg=settings_saved", http.StatusSeeOther)
+}
+
+func (a *adminApp) handleSettingsPasswordSubmit(w http.ResponseWriter, r *http.Request) {
+	if !a.checkAuthRateLimit(w, r, false) {
+		return
+	}
+	_ = r.ParseForm()
+	current := r.PostFormValue("current_password")
+	next := r.PostFormValue("new_password")
+	confirm := r.PostFormValue("confirm_password")
+	if len(next) < config.MinAdminPasswordLen {
+		http.Redirect(w, r, "/settings?err=password_invalid", http.StatusSeeOther)
+		return
+	}
+	if next != confirm {
+		http.Redirect(w, r, "/settings?err=password_mismatch", http.StatusSeeOther)
+		return
+	}
+	admin := currentAdminFromCtx(r.Context())
+	if admin == nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	ok, err := crypto.VerifyPassword(current, admin.PasswordHash)
+	if err != nil || !ok {
+		http.Redirect(w, r, "/settings?err=password_wrong", http.StatusSeeOther)
+		return
+	}
+	hash, err := crypto.HashPassword(next)
+	if err != nil {
+		a.renderError(w, r, http.StatusInternalServerError, "Error", "Failed to hash new password.")
+		return
+	}
+	ctx := r.Context()
+	if err := a.st.UpdateAdminPassword(ctx, admin.ID, hash); err != nil {
+		a.renderError(w, r, http.StatusInternalServerError, "Error", "Failed to update admin password.")
+		return
+	}
+	if err := a.st.DeleteAdminSessionsByAdminID(ctx, admin.ID); err != nil {
+		a.renderError(w, r, http.StatusInternalServerError, "Error", "Failed to clear old sessions.")
+		return
+	}
+	if _, err := a.issueSessionCookie(w, r, admin.ID); err != nil {
+		a.renderError(w, r, http.StatusInternalServerError, "Session Error", "Failed to create new session.")
+		return
+	}
+	a.logger.Info("changed admin password", "admin_id", admin.ID)
+	http.Redirect(w, r, "/settings?msg=password_saved", http.StatusSeeOther)
 }

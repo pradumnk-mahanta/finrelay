@@ -32,10 +32,11 @@ func NewDeliveryServer(
 	res *resolver.Resolver,
 	tracker *playback.Tracker,
 	proxySvc *proxy.Service,
+	cache *DeliveryCache,
 	logger *slog.Logger,
 	version string,
 ) *http.Server {
-	mux := NewDeliveryMux(st, jf, res, tracker, proxySvc, logger, version)
+	mux := NewDeliveryMuxWithOptions(st, jf, res, tracker, proxySvc, cache, cfg.IsTrustedProxy, logger, version)
 	return &http.Server{
 		Addr:              cfg.DeliveryAddr(),
 		Handler:           mux,
@@ -45,13 +46,29 @@ func NewDeliveryServer(
 	}
 }
 
-// NewDeliveryMux creates the Delivery HTTP handler mux.
+// NewDeliveryMux creates the Delivery HTTP handler mux with no cache or trusted proxies.
 func NewDeliveryMux(
 	st *store.Store,
 	jf *jellyfin.Client,
 	res *resolver.Resolver,
 	tracker *playback.Tracker,
 	proxySvc *proxy.Service,
+	logger *slog.Logger,
+	version string,
+) http.Handler {
+	return NewDeliveryMuxWithOptions(st, jf, res, tracker, proxySvc, nil, nil, logger, version)
+}
+
+// NewDeliveryMuxWithOptions creates the Delivery HTTP handler mux with optional hot-path caching
+// and trusted proxy CIDR verification for X-Forwarded-* headers.
+func NewDeliveryMuxWithOptions(
+	st *store.Store,
+	jf *jellyfin.Client,
+	res *resolver.Resolver,
+	tracker *playback.Tracker,
+	proxySvc *proxy.Service,
+	cache *DeliveryCache,
+	isTrustedProxy func(addr string) bool,
 	logger *slog.Logger,
 	version string,
 ) http.Handler {
@@ -65,6 +82,7 @@ func NewDeliveryMux(
 		res = resolver.New(jf, resolver.DefaultCacheTTL)
 	}
 	onUnauthorized := func(ctx context.Context, userID string) {
+		cache.InvalidateUser(userID)
 		res.InvalidateUser(userID)
 		if err := st.SetUserAuthStatus(ctx, userID, store.AuthStatusExpired); err != nil {
 			logger.Warn("mark user auth status expired", "user_id", userID, "error", err)
@@ -81,22 +99,24 @@ func NewDeliveryMux(
 		res,
 		version,
 		func(ctx context.Context) string {
-			val, err := st.GetSetting(ctx, store.SettingDefaultDeliveryBaseURL)
-			if err != nil {
-				return ""
-			}
-			return val
+			return cache.GetDeliveryBaseURL(ctx, st)
 		},
 		onUnauthorized,
 	)
+	stremioSvc.SetCatalogSort(func(ctx context.Context) store.CatalogSort {
+		return cache.GetCatalogSort(ctx, st)
+	})
+	if isTrustedProxy != nil {
+		stremioSvc.SetTrustedProxyChecker(isTrustedProxy)
+	}
 	if tracker != nil {
 		stremioSvc.SetTracker(tracker)
 	}
 
-	withUser := func(handler func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer)) http.HandlerFunc {
+	resolveAndServe := func(requireProxied bool, handler func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			token := r.PathValue("token")
-			user, effectiveMode, viaDirectAlias, err := st.ResolveManifestToken(r.Context(), token)
+			user, effectiveMode, viaDirectAlias, err := cache.ResolveManifestToken(r.Context(), st, token)
 			if errors.Is(err, store.ErrNotFound) {
 				writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 				return
@@ -110,18 +130,21 @@ func NewDeliveryMux(
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "jellyfin authentication expired"})
 				return
 			}
-			// Keep secondary Direct tokens strictly scoped away from /proxy/* endpoints.
-			if viaDirectAlias && strings.HasPrefix(r.URL.Path, "/"+token+"/proxy/") {
+			// Keep secondary Direct tokens strictly scoped away from /proxy/* endpoints
+			// independent of URL path formatting.
+			if requireProxied && (viaDirectAlias || effectiveMode != store.DeliveryModeProxied) {
 				writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 				return
 			}
-			srv, err := st.GetServer(r.Context(), user.ServerID)
+			srv, err := cache.GetServer(r.Context(), st, user.ServerID)
 			if err != nil {
 				logger.Error("lookup jellyfin server for user", "user_id", user.ID, "server_id", user.ServerID, "error", err)
 				writeJSON(w, http.StatusBadGateway, map[string]string{"error": "jellyfin server unavailable"})
 				return
 			}
-			if user.LastSeenAt == nil || time.Since(*user.LastSeenAt) > time.Minute {
+			if cache != nil {
+				cache.TouchLastSeenAsync(st, user.ID, user.LastSeenAt)
+			} else if user.LastSeenAt == nil || time.Since(*user.LastSeenAt) > time.Minute {
 				if err := st.TouchUserLastSeen(r.Context(), user.ID, time.Now().UTC()); err != nil {
 					logger.Warn("touch user last_seen_at", "user_id", user.ID, "error", err)
 				}
@@ -130,6 +153,12 @@ func NewDeliveryMux(
 			reqUser.DeliveryMode = effectiveMode
 			handler(w, r, &reqUser, srv)
 		}
+	}
+	withUser := func(handler func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer)) http.HandlerFunc {
+		return resolveAndServe(false, handler)
+	}
+	withProxiedUser := func(handler func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer)) http.HandlerFunc {
+		return resolveAndServe(true, handler)
 	}
 
 	mux := http.NewServeMux()
@@ -196,13 +225,13 @@ func NewDeliveryMux(
 	}))
 
 	// Zero-SSRF proxy routes (GET/HEAD handled automatically by Go's ServeMux for "GET").
-	mux.HandleFunc("GET /{token}/proxy/stream/{itemId}/{mediaSourceId}", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
+	mux.HandleFunc("GET /{token}/proxy/stream/{itemId}/{mediaSourceId}", withProxiedUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
 		proxySvc.ServeStream(w, r, user, srv, r.PathValue("itemId"), r.PathValue("mediaSourceId"))
 	}))
-	mux.HandleFunc("GET /{token}/proxy/subtitles/{itemId}/{mediaSourceId}/{indexAndExt}", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
+	mux.HandleFunc("GET /{token}/proxy/subtitles/{itemId}/{mediaSourceId}/{indexAndExt}", withProxiedUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
 		proxySvc.ServeSubtitles(w, r, user, srv, r.PathValue("itemId"), r.PathValue("mediaSourceId"), r.PathValue("indexAndExt"))
 	}))
-	mux.HandleFunc("GET /{token}/proxy/image/{itemId}/{imageType}", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
+	mux.HandleFunc("GET /{token}/proxy/image/{itemId}/{imageType}", withProxiedUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
 		if !user.EnableImages {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "image delivery disabled"})
 			return

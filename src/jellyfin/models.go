@@ -110,6 +110,7 @@ type Item struct {
 	Genres             []string          `json:"Genres"`
 	ProductionYear     int               `json:"ProductionYear"`
 	PremiereDate       string            `json:"PremiereDate"`
+	DateCreated        string            `json:"DateCreated"`
 	CommunityRating    float64           `json:"CommunityRating"`
 	RunTimeTicks       int64             `json:"RunTimeTicks"`
 	ProviderIDs        map[string]string `json:"ProviderIds"`

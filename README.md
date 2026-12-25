@@ -116,6 +116,7 @@ curl http://localhost:7000/health
 | `FINRELAY_LOG_LEVEL` | `info` | Initial log level (`debug`, `info`, `warn`, `error`); overridable live in Global Settings. |
 | `FINRELAY_ADMIN_USER` | *(unset)* | Optional first-run admin username (requires `FINRELAY_ADMIN_PASSWORD`). |
 | `FINRELAY_ADMIN_PASSWORD` | *(unset)* | Optional first-run admin password (minimum 8 characters; ignored once an admin exists). |
+| `FINRELAY_TRUSTED_PROXIES` | *(empty)* | Optional comma-separated reverse proxy IPs/CIDRs allowed to supply `X-Forwarded-*` headers (for Delivery URL fallback, `Secure` cookies, and per-client auth rate limiting). Empty fails closed. |
 
 ---
 
@@ -137,7 +138,7 @@ curl http://localhost:7000/health
 ### Troubleshooting
 - **Playback not showing in Jellyfin "Now Playing":** Use **Manifest Proxied** (byte-stream tracking activates after `256 KiB` or `2s`) or connect a Jellyfin-compatible client to AIOStreams with `WATCH_STATE_REPORT_ENABLED=true` (`watch_state` v2 push works for both Direct and Proxied). Plain Stremio/Nuvio clients via `manifest.json` only trigger tracking on **Manifest Proxied**.
 - **`401` / "Re-auth Required" badge:** Jellyfin revoked that user's token or device. Open **Users → Configure & Test → Re-authenticate Jellyfin** to issue a fresh token.
-- **Permission denied on `./data` bind mount:** The container defaults to UID/GID `10001`. Either use a named Docker volume (`finrelay_data:/data`), set `PUID`/`PGID` for Compose's `user: "${PUID:-10001}:${PGID:-10001}"` (e.g., `1000:1000`), or run `chown -R 10001:10001 ./data`.
+- **Permission denied on `./data` bind mount:** The container defaults to UID/GID `10001`. Either use a named Docker volume (`finrelay_data:/data`), or set `PUID`/`PGID` in Compose (`user: "${PUID:-10001}:${PGID:-10001}"`, e.g., `1000:1000`) **with a host bind mount** (`./data:/data`), or run `chown -R 10001:10001 ./data`. (Do not override `PUID`/`PGID` with a fresh named volume.)
 - **Docker shutdown stops before Jellyfin marks Stopped:** Keep `stop_grace_period: 20s` in Compose so FinRelay's 15s shutdown hook can flush active `Stopped` reports.
 
 ---

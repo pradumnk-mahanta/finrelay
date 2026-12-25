@@ -11,8 +11,16 @@ import (
 )
 
 // ResolveDeliveryBaseURL chooses the base URL used to construct /proxy/... links in Proxied Mode:
-// global Delivery URL setting > sanitized X-Forwarded-* / request Host headers.
-func ResolveDeliveryBaseURL(r *http.Request, _ *store.User, globalDefault string) string {
+// global Delivery URL setting > request Host / TLS scheme.
+// Untrusted X-Forwarded-* headers are ignored; use ResolveDeliveryBaseURLTrusted to honor
+// forwarded headers only from verified proxy CIDRs.
+func ResolveDeliveryBaseURL(r *http.Request, user *store.User, globalDefault string) string {
+	return ResolveDeliveryBaseURLTrusted(r, user, globalDefault, nil)
+}
+
+// ResolveDeliveryBaseURLTrusted behaves like ResolveDeliveryBaseURL, honoring sanitized
+// X-Forwarded-Proto and X-Forwarded-Host headers only when isTrustedProxy(r.RemoteAddr) is true.
+func ResolveDeliveryBaseURLTrusted(r *http.Request, _ *store.User, globalDefault string, isTrustedProxy func(addr string) bool) string {
 	if strings.TrimSpace(globalDefault) != "" {
 		return strings.TrimRight(strings.TrimSpace(globalDefault), "/")
 	}
@@ -21,7 +29,8 @@ func ResolveDeliveryBaseURL(r *http.Request, _ *store.User, globalDefault string
 	if r != nil && r.TLS != nil {
 		scheme = "https"
 	}
-	if r != nil {
+	trustForwarded := r != nil && isTrustedProxy != nil && isTrustedProxy(r.RemoteAddr)
+	if trustForwarded {
 		if fp := firstHeaderValue(r.Header.Get("X-Forwarded-Proto")); fp == "http" || fp == "https" {
 			scheme = fp
 		}
@@ -29,10 +38,15 @@ func ResolveDeliveryBaseURL(r *http.Request, _ *store.User, globalDefault string
 
 	host := ""
 	if r != nil {
-		if fh := sanitizeHost(firstHeaderValue(r.Header.Get("X-Forwarded-Host"))); fh != "" {
-			host = fh
-		} else if rh := sanitizeHost(r.Host); rh != "" {
-			host = rh
+		if trustForwarded {
+			if fh := sanitizeHost(firstHeaderValue(r.Header.Get("X-Forwarded-Host"))); fh != "" {
+				host = fh
+			}
+		}
+		if host == "" {
+			if rh := sanitizeHost(r.Host); rh != "" {
+				host = rh
+			}
 		}
 	}
 	if host == "" {

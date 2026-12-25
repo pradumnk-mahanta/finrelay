@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 
+	"github.com/pradumnk-mahanta/finrelay/src/config"
 	"github.com/pradumnk-mahanta/finrelay/src/crypto"
 	"github.com/pradumnk-mahanta/finrelay/src/jellyfin"
 	"github.com/pradumnk-mahanta/finrelay/src/store"
@@ -97,8 +98,62 @@ func (a *adminApp) handleAPILogout(w http.ResponseWriter, r *http.Request) {
 	if tok := currentSessionTokenFromCtx(r.Context()); tok != "" {
 		_ = a.st.DeleteAdminSession(r.Context(), tok)
 	}
-	clearSessionCookie(w, r)
+	a.clearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (a *adminApp) handleAPIChangePassword(w http.ResponseWriter, r *http.Request) {
+	if !a.checkAuthRateLimit(w, r, true) {
+		return
+	}
+	var req struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+		ConfirmPassword string `json:"confirm_password"`
+	}
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		return
+	}
+	if len(req.NewPassword) < config.MinAdminPasswordLen {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "new password must be at least 8 characters"})
+		return
+	}
+	if req.ConfirmPassword != "" && req.NewPassword != req.ConfirmPassword {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "passwords do not match"})
+		return
+	}
+	admin := currentAdminFromCtx(r.Context())
+	if admin == nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "authentication required"})
+		return
+	}
+	ok, err := crypto.VerifyPassword(req.CurrentPassword, admin.PasswordHash)
+	if err != nil || !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "current password is incorrect"})
+		return
+	}
+	newHash, err := crypto.HashPassword(req.NewPassword)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to hash new password"})
+		return
+	}
+	ctx := r.Context()
+	if err := a.st.UpdateAdminPassword(ctx, admin.ID, newHash); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to update admin password"})
+		return
+	}
+	if err := a.st.DeleteAdminSessionsByAdminID(ctx, admin.ID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to revoke existing sessions"})
+		return
+	}
+	newToken, err := a.issueSessionCookie(w, r, admin.ID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create new session"})
+		return
+	}
+	a.logger.Info("changed admin password", "admin_id", admin.ID)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "csrf_token": csrfForSession(newToken)})
 }
 
 func (a *adminApp) handleAPISessions(w http.ResponseWriter, r *http.Request) {
@@ -165,11 +220,13 @@ func (a *adminApp) handleAPIServerUpdate(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	a.deliveryCache.InvalidateServer(id)
 	writeJSON(w, http.StatusOK, srv)
 }
 
 func (a *adminApp) handleAPIServerDelete(w http.ResponseWriter, r *http.Request) {
-	err := a.st.DeleteServer(r.Context(), r.PathValue("id"))
+	id := r.PathValue("id")
+	err := a.st.DeleteServer(r.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "server not found"})
 		return
@@ -182,6 +239,7 @@ func (a *adminApp) handleAPIServerDelete(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to delete server"})
 		return
 	}
+	a.deliveryCache.InvalidateServer(id)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
@@ -216,7 +274,12 @@ func (a *adminApp) handleAPIServerTestURL(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 		return
 	}
-	info, err := a.jf.GetPublicSystemInfo(r.Context(), strings.TrimRight(strings.TrimSpace(req.URL), "/"))
+	normalizedURL, err := store.NormalizeBaseURL(req.URL, true)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	info, err := a.jf.GetPublicSystemInfo(r.Context(), normalizedURL)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -264,20 +327,23 @@ func (a *adminApp) handleAPIUserGet(w http.ResponseWriter, r *http.Request) {
 
 func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ServerID                  string             `json:"server_id"`
-		DisplayName               string             `json:"display_name"`
-		JellyfinUsername          string             `json:"jellyfin_username"`
-		JellyfinPassword          string             `json:"jellyfin_password"`
-		DeliveryMode     store.DeliveryMode `json:"delivery_mode"`
-		ShowCatalog      *bool              `json:"show_catalog"`
-		EnableSearch     *bool              `json:"enable_search"`
-		EnableSubtitles  *bool              `json:"enable_subtitles"`
-		EnableImages     *bool              `json:"enable_images"`
-		StreamNamePrefix string             `json:"stream_name_prefix"`
-		Enabled          *bool              `json:"enabled"`
+		ServerID         string `json:"server_id"`
+		DisplayName      string `json:"display_name"`
+		JellyfinUsername string `json:"jellyfin_username"`
+		JellyfinPassword string `json:"jellyfin_password"`
+		ShowCatalog      *bool  `json:"show_catalog"`
+		EnableSearch     *bool  `json:"enable_search"`
+		EnableSubtitles  *bool  `json:"enable_subtitles"`
+		EnableImages     *bool  `json:"enable_images"`
+		StreamNamePrefix string `json:"stream_name_prefix"`
+		Enabled          *bool  `json:"enabled"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+		return
+	}
+	if strings.TrimSpace(req.JellyfinUsername) == "" || req.JellyfinPassword == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "jellyfin username and password are required"})
 		return
 	}
 
@@ -292,12 +358,12 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	deviceID, err := crypto.NewUUID()
+	userID, err := crypto.NewUUID()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to generate device id"})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to generate user id"})
 		return
 	}
-	deviceID = "finrelay-auth-" + deviceID
+	deviceID := store.DeviceIDForUser(userID)
 	displayName := strings.TrimSpace(req.DisplayName)
 	if displayName == "" {
 		displayName = strings.TrimSpace(req.JellyfinUsername)
@@ -316,13 +382,6 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	settings, _ := a.st.GetAppSettings(ctx)
-	mode := req.DeliveryMode
-	if mode == "" {
-		mode = settings.DefaultDeliveryMode
-		if mode == "" {
-			mode = store.DeliveryModeProxied
-		}
-	}
 
 	showCatalog, enableSearch, enableSubs, enableImages, enabled := true, true, true, true, true
 	if req.ShowCatalog != nil {
@@ -342,12 +401,13 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	u, err := a.st.CreateUser(ctx, store.CreateUserInput{
+		ID:                        userID,
 		ServerID:                  srv.ID,
 		DisplayName:               displayName,
 		JellyfinUsername:          auth.Username,
 		JellyfinUserID:            auth.UserID,
 		JellyfinAccessToken:       auth.AccessToken,
-		DeliveryMode:              mode,
+		DeliveryMode:              store.DeliveryModeProxied,
 		DeliveryBaseURLOverride:   "",
 		DirectJellyfinURLOverride: "",
 		ShowCatalog:               showCatalog,
@@ -364,21 +424,20 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	globalBase := settings.DefaultDeliveryBaseURL
-	a.logger.Info("created user mapping", "user_id", u.ID, "server_id", srv.ID, "delivery_mode", u.DeliveryMode)
+	a.logger.Info("created user mapping", "user_id", u.ID, "server_id", srv.ID)
 	writeJSON(w, http.StatusCreated, a.toUserDTO(*u, srv.Name, globalBase))
 }
 
 func (a *adminApp) handleAPIUserUpdate(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
-		DisplayName      string             `json:"display_name"`
-		DeliveryMode     store.DeliveryMode `json:"delivery_mode"`
-		ShowCatalog      bool               `json:"show_catalog"`
-		EnableSearch     bool               `json:"enable_search"`
-		EnableSubtitles  bool               `json:"enable_subtitles"`
-		EnableImages     *bool              `json:"enable_images"`
-		StreamNamePrefix string             `json:"stream_name_prefix"`
-		Enabled          bool               `json:"enabled"`
+		DisplayName      string `json:"display_name"`
+		ShowCatalog      bool   `json:"show_catalog"`
+		EnableSearch     bool   `json:"enable_search"`
+		EnableSubtitles  bool   `json:"enable_subtitles"`
+		EnableImages     *bool  `json:"enable_images"`
+		StreamNamePrefix string `json:"stream_name_prefix"`
+		Enabled          bool   `json:"enabled"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
@@ -391,7 +450,7 @@ func (a *adminApp) handleAPIUserUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	u, err := a.st.UpdateUser(ctx, id, store.UpdateUserInput{
 		DisplayName:               req.DisplayName,
-		DeliveryMode:              req.DeliveryMode,
+		DeliveryMode:              store.DeliveryModeProxied,
 		DeliveryBaseURLOverride:   "",
 		DirectJellyfinURLOverride: "",
 		ShowCatalog:               req.ShowCatalog,
@@ -410,15 +469,20 @@ func (a *adminApp) handleAPIUserUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	a.deliveryCache.InvalidateUser(id)
 	a.res.InvalidateUser(id)
+	if !u.Enabled {
+		a.stopUserPlayback(ctx, id)
+	}
 	srvNames := a.serverNameMap(ctx)
 	globalBase, _ := a.st.GetSetting(ctx, store.SettingDefaultDeliveryBaseURL)
 	writeJSON(w, http.StatusOK, a.toUserDTO(*u, srvNames[u.ServerID], globalBase))
 }
 
 func (a *adminApp) handleAPIUserDelete(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	id := r.PathValue("id")
-	err := a.st.DeleteUser(r.Context(), id)
+	err := a.st.DeleteUser(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "user not found"})
 		return
@@ -427,7 +491,9 @@ func (a *adminApp) handleAPIUserDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to delete user"})
 		return
 	}
+	a.deliveryCache.InvalidateUser(id)
 	a.res.InvalidateUser(id)
+	a.stopUserPlayback(ctx, id)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
@@ -442,7 +508,9 @@ func (a *adminApp) handleAPIUserRotateToken(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to rotate token"})
 		return
 	}
+	a.deliveryCache.InvalidateUser(id)
 	a.res.InvalidateUser(id)
+	a.stopUserPlayback(ctx, id)
 	u, err := a.st.GetUser(ctx, id)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to reload user"})
@@ -465,6 +533,7 @@ func (a *adminApp) handleAPIUserDirectTokenRotate(w http.ResponseWriter, r *http
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to rotate direct token"})
 		return
 	}
+	a.deliveryCache.InvalidateUser(id)
 	a.res.InvalidateUser(id)
 	u, err := a.st.GetUser(ctx, id)
 	if err != nil {
@@ -488,6 +557,7 @@ func (a *adminApp) handleAPIUserDirectTokenDisable(w http.ResponseWriter, r *htt
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to disable direct token"})
 		return
 	}
+	a.deliveryCache.InvalidateUser(id)
 	a.res.InvalidateUser(id)
 	u, err := a.st.GetUser(ctx, id)
 	if err != nil {
@@ -546,6 +616,7 @@ func (a *adminApp) handleAPIUserReauth(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to update user credentials"})
 		return
 	}
+	a.deliveryCache.InvalidateUser(id)
 	a.res.InvalidateUser(id)
 	a.logger.Info("re-authenticated jellyfin user", "user_id", id)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "auth_status": string(store.AuthStatusActive)})
@@ -642,10 +713,14 @@ func (a *adminApp) handleAPISettingsUpdate(w http.ResponseWriter, r *http.Reques
 	if in.DefaultDeliveryMode == "" {
 		in.DefaultDeliveryMode = store.DeliveryModeProxied
 	}
+	if in.CatalogSort == "" {
+		in.CatalogSort = store.CatalogSortDateCreated
+	}
 	if err := a.st.UpdateAppSettings(r.Context(), in); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	a.deliveryCache.InvalidateSettings()
 	a.applyLogLevel(in.LogLevel)
 	updated, err := a.st.GetAppSettings(r.Context())
 	if err != nil {
