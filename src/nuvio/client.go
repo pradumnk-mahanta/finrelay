@@ -17,6 +17,12 @@ import (
 )
 
 const (
+	// DefaultBaseURL is the official Nuvio Supabase API origin.
+	DefaultBaseURL = "https://api.nuvio.tv"
+	// DefaultAnonKey is Nuvio's public client publishable key required by Supabase's Kong
+	// gateway on api.nuvio.tv. Custom self-hosted URLs must supply their own anon key.
+	DefaultAnonKey = "sb_publishable_1Clq8rlTVACkdcZuqr6_AD__xUUC_EN"
+
 	defaultHTTPTimeout    = 20 * time.Second
 	maxJSONBodyBytes      = 16 << 20 // 16 MiB safeguard
 	defaultWatchedPageSz  = 200
@@ -26,8 +32,10 @@ const (
 )
 
 var (
-	// ErrUnauthorized indicates Nuvio rejected the access token, refresh token, or credentials (HTTP 401/403).
+	// ErrUnauthorized indicates Nuvio rejected the user's credentials, access token, or refresh token.
 	ErrUnauthorized = errors.New("nuvio unauthorized")
+	// ErrInvalidAPIKey indicates Supabase's gateway rejected a missing or invalid apikey header.
+	ErrInvalidAPIKey = errors.New("nuvio rejected supabase api key")
 	// ErrRefreshTokenUsed indicates a single-use rotating refresh token was already consumed.
 	ErrRefreshTokenUsed = errors.New("nuvio refresh token already used")
 )
@@ -37,6 +45,7 @@ type APIError struct {
 	StatusCode int
 	Operation  string
 	Message    string
+	err        error
 }
 
 func (e *APIError) Error() string {
@@ -44,6 +53,10 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("nuvio %s failed with HTTP %d: %s", e.Operation, e.StatusCode, e.Message)
 	}
 	return fmt.Sprintf("nuvio %s failed with HTTP %d", e.Operation, e.StatusCode)
+}
+
+func (e *APIError) Unwrap() error {
+	return e.err
 }
 
 // TokenResult holds tokens returned by Supabase password or refresh-token grants.
@@ -354,8 +367,8 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint, anonKey, accessTo
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if anonKey != "" {
-		req.Header.Set("apikey", anonKey)
+	if effKey := effectiveAnonKey(endpoint, anonKey); effKey != "" {
+		req.Header.Set("apikey", effKey)
 	}
 	if accessToken != "" {
 		req.Header.Set("Authorization", "Bearer "+accessToken)
@@ -372,6 +385,14 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint, anonKey, accessTo
 		code, msg := parseErrorPayload(rawErr)
 		codeLow := strings.ToLower(code)
 		msgLow := strings.ToLower(msg)
+		if isAPIKeyError(resp.StatusCode, resp.Header.Get("WWW-Authenticate"), msgLow) {
+			return &APIError{
+				StatusCode: resp.StatusCode,
+				Operation:  op,
+				Message:    sanitizeErrorMessage(msg),
+				err:        ErrInvalidAPIKey,
+			}
+		}
 		if codeLow == "refresh_token_already_used" || strings.Contains(msgLow, "refresh_token_already_used") || strings.Contains(msgLow, "already used") {
 			return ErrRefreshTokenUsed
 		}
@@ -435,6 +456,32 @@ func sanitizeErrorMessage(msg string) string {
 		msg = msg[:maxSafeErrorMsgLength]
 	}
 	return msg
+}
+
+func effectiveAnonKey(endpoint, anonKey string) string {
+	if trimmed := strings.TrimSpace(anonKey); trimmed != "" {
+		return trimmed
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return ""
+	}
+	if strings.EqualFold(u.Scheme, "https") && strings.EqualFold(u.Hostname(), "api.nuvio.tv") && (u.Port() == "" || u.Port() == "443") {
+		return DefaultAnonKey
+	}
+	return ""
+}
+
+func isAPIKeyError(statusCode int, wwwAuth, msgLow string) bool {
+	if strings.Contains(msgLow, "no api key") || strings.Contains(msgLow, "invalid api key") {
+		return true
+	}
+	// Kong responds to missing/invalid apikey headers with 401 and "WWW-Authenticate: Key".
+	if statusCode == http.StatusUnauthorized {
+		auth := strings.ToLower(strings.TrimSpace(wwwAuth))
+		return auth == "key" || strings.HasPrefix(auth, "key ") || strings.HasPrefix(auth, "key,")
+	}
+	return false
 }
 
 func joinURL(baseURL, route string, params url.Values) (string, error) {

@@ -95,6 +95,7 @@ var errorMessages = map[string]string{
 	"user_seerr_invalid":   "Invalid Seerr user ID. Must be a positive integer or empty.",
 	"sync_invalid":         "Invalid Nuvio sync settings. Check profile (1-6), poll interval (30-3600s), URL, and password.",
 	"sync_auth_failed":     "Nuvio rejected those credentials. Check email and password.",
+	"sync_api_key_invalid": "Nuvio rejected the Supabase API key. Check the Advanced Supabase Anon / Publishable Key setting.",
 	"sync_unreachable":     "Could not reach Nuvio or sync failed. See status below.",
 }
 
@@ -767,6 +768,10 @@ func (a *adminApp) handleUserSyncFormSubmit(w http.ResponseWriter, r *http.Reque
 		tok, err := a.nuvioClient.SignIn(ctx, apiBaseURL, effAnon, email, password)
 		password = ""
 		if err != nil {
+			if errors.Is(err, nuvio.ErrInvalidAPIKey) {
+				http.Redirect(w, r, "/users/"+userID+"/edit?err=sync_api_key_invalid", http.StatusSeeOther)
+				return
+			}
 			if errors.Is(err, nuvio.ErrUnauthorized) {
 				http.Redirect(w, r, "/users/"+userID+"/edit?err=sync_auth_failed", http.StatusSeeOther)
 				return
