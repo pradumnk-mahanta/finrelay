@@ -2,7 +2,7 @@
 <div class="page-head">
   <div>
     <h1>Jellyfin Servers</h1>
-    <p class="subtitle">Configure your Jellyfin server name and URL (HTTP or HTTPS).</p>
+    <p class="subtitle">Configure your Jellyfin server name, URL (HTTP or HTTPS), and optional Seerr request integration.</p>
   </div>
 </div>
 
@@ -33,11 +33,13 @@
 <section class="stack">
   {{if .Servers}}
     {{range .Servers}}
+    {{$seerr := index $.SeerrByServer .ID}}
     <div class="card">
       <div class="card-head">
         <div class="row">
           <h3>{{.Name}}</h3>
           {{if .IsDefault}}<span class="badge ok">Default</span>{{end}}
+          {{if $seerr}}{{if $seerr.Enabled}}<span class="badge info">Seerr</span>{{end}}{{end}}
         </div>
         <div class="row">
           <button type="button" class="btn btn-ghost btn-sm" data-test-server="{{.ID}}" data-test-out="#srv-test-{{.ID}}">Test</button>
@@ -66,6 +68,67 @@
           <button type="submit" class="btn btn-primary btn-sm">Save Changes</button>
         </div>
       </form>
+
+      <details class="details-panel mt">
+        <summary>Seerr Media Request Integration{{if $seerr}} ({{$seerr.Name}}){{end}}</summary>
+        <form method="post" action="/servers/{{.ID}}/seerr" class="form-grid mt">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <label class="field">
+            <span>Seerr Label</span>
+            <input type="text" name="name" value="{{if $seerr}}{{$seerr.Name}}{{else}}Seerr{{end}}" placeholder="Seerr">
+          </label>
+          <label class="field">
+            <span>Seerr URL</span>
+            <input type="url" name="url" id="seerr-url-{{.ID}}" value="{{if $seerr}}{{$seerr.URL}}{{end}}" placeholder="http://seerr:5055" required>
+          </label>
+          <label class="field">
+            <span>Seerr API Key {{if $seerr}}(leave blank to keep){{end}}</span>
+            <input type="password" name="api_key" id="seerr-key-{{.ID}}" placeholder="{{if $seerr}}Configured{{else}}Paste X-Api-Key{{end}}" autocomplete="new-password" {{if not $seerr}}required{{end}}>
+          </label>
+          <label class="field">
+            <span>TMDb API Key / Read Token (optional)</span>
+            <input type="password" name="tmdb_api_key" placeholder="{{if and $seerr $seerr.HasTMDBAPIKey}}Configured (blank keeps){{else}}Optional for IMDb/TVDb -&gt; TMDb{{end}}" autocomplete="new-password">
+            <span class="hint">Without a TMDb key, FinRelay falls back to Cinemeta + Seerr search with strict IMDb verification.</span>
+          </label>
+          <label class="field">
+            <span>Action Mode</span>
+            <select name="action_mode">
+              <option value="mp4_action" {{if or (not $seerr) (eq $seerr.ActionMode "mp4_action")}}selected{{end}}>MP4 Action (inline status video)</option>
+              <option value="external_url" {{if and $seerr (eq $seerr.ActionMode "external_url")}}selected{{end}}>External Confirm Page (POST form)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>TV Request Scope</span>
+            <select name="tv_request_scope">
+              <option value="season" {{if or (not $seerr) (eq $seerr.TVRequestScope "season")}}selected{{end}}>Current Season</option>
+              <option value="all" {{if and $seerr (eq $seerr.TVRequestScope "all")}}selected{{end}}>All Seasons</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Rate Limit (requests / hour / user)</span>
+            <input type="number" name="rate_limit_per_hour" min="1" max="120" value="{{if $seerr}}{{$seerr.RateLimitPerHour}}{{else}}10{{end}}" required>
+          </label>
+          <div class="checkbox-row">
+            <label class="checkbox-field"><input type="checkbox" name="enabled" {{if or (not $seerr) $seerr.Enabled}}checked{{end}}><span>Enabled</span></label>
+            <label class="checkbox-field"><input type="checkbox" name="show_existing_status" {{if or (not $seerr) $seerr.ShowExistingStatus}}checked{{end}}><span>Show Pending/Processing Status</span></label>
+            <label class="checkbox-field"><input type="checkbox" name="request_4k" {{if and $seerr $seerr.Request4K}}checked{{end}}><span>Request 4K</span></label>
+            {{if and $seerr $seerr.HasTMDBAPIKey}}
+            <label class="checkbox-field"><input type="checkbox" name="clear_tmdb_api_key"><span>Clear TMDb Key</span></label>
+            {{end}}
+          </div>
+          <div class="form-actions">
+            <button type="button" class="btn btn-ghost btn-sm" data-test-seerr="{{.ID}}" data-seerr-url="#seerr-url-{{.ID}}" data-seerr-key="#seerr-key-{{.ID}}" data-test-out="#seerr-test-{{.ID}}">Test Seerr</button>
+            <button type="submit" class="btn btn-primary btn-sm">Save Seerr</button>
+            <span class="small muted" id="seerr-test-{{.ID}}"></span>
+          </div>
+        </form>
+        {{if $seerr}}
+        <form method="post" action="/servers/{{.ID}}/seerr/delete" class="form-actions form-actions-end mt-sm" data-confirm="Remove Seerr pairing for {{.Name}}?">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <button type="submit" class="btn btn-danger btn-sm">Remove Seerr</button>
+        </form>
+        {{end}}
+      </details>
     </div>
     {{end}}
   {{else}}

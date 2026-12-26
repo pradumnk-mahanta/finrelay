@@ -571,6 +571,106 @@ func (c *Client) MarkItemUnplayed(ctx context.Context, baseURL string, creds Cre
 	return c.setItemPlayedState(ctx, baseURL, creds, itemID, http.MethodDelete, "MarkItemUnplayed")
 }
 
+// GetUserWatchState fetches paginated movies and episodes with UserData plus a series ID -> ProviderIds map
+// strictly under the given user's Jellyfin credentials. Never calls /Sessions/Playing.
+func (c *Client) GetUserWatchState(ctx context.Context, baseURL string, creds Creds) ([]Item, map[string]map[string]string, error) {
+	if err := validateCreds(creds); err != nil {
+		return nil, nil, err
+	}
+	userSeg, err := escapePathSegment(creds.UserID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid user id: %w", err)
+	}
+
+	seriesProviders := make(map[string]map[string]string)
+	startIndex := 0
+	for page := 0; page < providerIndexMaxPg; page++ {
+		params := url.Values{}
+		params.Set("Recursive", "true")
+		params.Set("IncludeItemTypes", "Series")
+		params.Set("Fields", "ProviderIds")
+		params.Set("StartIndex", strconv.Itoa(startIndex))
+		params.Set("Limit", strconv.Itoa(providerIndexPage))
+		endpoint, err := joinURL(baseURL, "/Users/"+userSeg+"/Items", params)
+		if err != nil {
+			return nil, nil, err
+		}
+		var resp ItemsResponse
+		if err := c.doJSON(ctx, http.MethodGet, endpoint, c.userAuthHeader(creds), nil, "GetUserWatchStateSeries", &resp); err != nil {
+			return nil, nil, err
+		}
+		for _, s := range resp.Items {
+			if len(s.ProviderIDs) > 0 {
+				seriesProviders[s.ID] = s.ProviderIDs
+			}
+		}
+		if len(resp.Items) == 0 {
+			break
+		}
+		startIndex += len(resp.Items)
+		if resp.TotalRecordCount > 0 {
+			if startIndex >= resp.TotalRecordCount {
+				break
+			}
+		} else if len(resp.Items) < providerIndexPage {
+			break
+		}
+	}
+
+	var items []Item
+	startIndex = 0
+	for page := 0; page < providerIndexMaxPg; page++ {
+		params := url.Values{}
+		params.Set("Recursive", "true")
+		params.Set("IncludeItemTypes", "Movie,Episode")
+		params.Set("Fields", "ProviderIds,UserData,RunTimeTicks,ParentIndexNumber,IndexNumber,SeriesId,SeriesName")
+		params.Set("StartIndex", strconv.Itoa(startIndex))
+		params.Set("Limit", strconv.Itoa(providerIndexPage))
+		endpoint, err := joinURL(baseURL, "/Users/"+userSeg+"/Items", params)
+		if err != nil {
+			return nil, nil, err
+		}
+		var resp ItemsResponse
+		if err := c.doJSON(ctx, http.MethodGet, endpoint, c.userAuthHeader(creds), nil, "GetUserWatchState", &resp); err != nil {
+			return nil, nil, err
+		}
+		items = append(items, resp.Items...)
+		if len(resp.Items) == 0 {
+			break
+		}
+		startIndex += len(resp.Items)
+		if resp.TotalRecordCount > 0 {
+			if startIndex >= resp.TotalRecordCount {
+				break
+			}
+		} else if len(resp.Items) < providerIndexPage {
+			break
+		}
+	}
+
+	return items, seriesProviders, nil
+}
+
+// UpdateItemUserData updates persisted watched/resume state on an item without triggering live playback reporting.
+func (c *Client) UpdateItemUserData(ctx context.Context, baseURL string, creds Creds, itemID string, update UserDataUpdate) error {
+	if err := validateCreds(creds); err != nil {
+		return err
+	}
+	userSeg, err := escapePathSegment(creds.UserID)
+	if err != nil {
+		return fmt.Errorf("invalid user id: %w", err)
+	}
+	itemSeg, err := escapePathSegment(itemID)
+	if err != nil {
+		return fmt.Errorf("invalid item id: %w", err)
+	}
+	endpoint, err := joinURL(baseURL, "/Users/"+userSeg+"/Items/"+itemSeg+"/UserData", nil)
+	if err != nil {
+		return err
+	}
+	return c.doJSON(ctx, http.MethodPost, endpoint, c.userAuthHeader(creds), update, "UpdateItemUserData", nil)
+}
+
 func (c *Client) setItemPlayedState(ctx context.Context, baseURL string, creds Creds, itemID, method, op string) error {
 	if err := validateCreds(creds); err != nil {
 		return err

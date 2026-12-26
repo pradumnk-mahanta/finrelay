@@ -18,10 +18,13 @@ import (
 	"github.com/pradumnk-mahanta/finrelay/src/config"
 	"github.com/pradumnk-mahanta/finrelay/src/crypto"
 	"github.com/pradumnk-mahanta/finrelay/src/jellyfin"
+	"github.com/pradumnk-mahanta/finrelay/src/nuvio"
 	"github.com/pradumnk-mahanta/finrelay/src/playback"
 	"github.com/pradumnk-mahanta/finrelay/src/resolver"
+	"github.com/pradumnk-mahanta/finrelay/src/seerr"
 	"github.com/pradumnk-mahanta/finrelay/src/store"
 	"github.com/pradumnk-mahanta/finrelay/src/stremio"
+	"github.com/pradumnk-mahanta/finrelay/src/syncer"
 	"github.com/pradumnk-mahanta/finrelay/src/web"
 )
 
@@ -40,6 +43,10 @@ type AdminDeps struct {
 	Resolver      *resolver.Resolver
 	Tracker       *playback.Tracker
 	DeliveryCache *DeliveryCache
+	Nuvio         *nuvio.Client
+	Syncer        *syncer.Engine
+	SeerrClient   *seerr.Client
+	SeerrService  *seerr.Service
 	LogLevel      *slog.LevelVar
 	Logger        *slog.Logger
 	Version       string
@@ -52,6 +59,10 @@ type adminApp struct {
 	res           *resolver.Resolver
 	tracker       *playback.Tracker
 	deliveryCache *DeliveryCache
+	nuvioClient   *nuvio.Client
+	syncer        *syncer.Engine
+	seerrClient   *seerr.Client
+	seerrSvc      *seerr.Service
 	stremioSvc    *stremio.Service
 	logLevel      *slog.LevelVar
 	logger        *slog.Logger
@@ -99,6 +110,12 @@ func NewAdminMux(deps AdminDeps) (http.Handler, error) {
 	if deps.Resolver == nil {
 		deps.Resolver = resolver.New(deps.Jellyfin, resolver.DefaultCacheTTL)
 	}
+	if deps.Nuvio == nil {
+		deps.Nuvio = nuvio.NewClient(nil)
+	}
+	if deps.SeerrClient == nil {
+		deps.SeerrClient = seerr.NewClient(nil)
+	}
 
 	pages, err := web.ParsePageTemplates()
 	if err != nil {
@@ -116,6 +133,10 @@ func NewAdminMux(deps AdminDeps) (http.Handler, error) {
 		res:           deps.Resolver,
 		tracker:       deps.Tracker,
 		deliveryCache: deps.DeliveryCache,
+		nuvioClient:   deps.Nuvio,
+		syncer:        deps.Syncer,
+		seerrClient:   deps.SeerrClient,
+		seerrSvc:      deps.SeerrService,
 		logLevel:      deps.LogLevel,
 		logger:        deps.Logger,
 		version:       deps.Version,
@@ -140,6 +161,9 @@ func NewAdminMux(deps AdminDeps) (http.Handler, error) {
 		},
 	)
 	app.stremioSvc.SetTrustedProxyChecker(app.isTrustedProxy)
+	if app.seerrSvc != nil {
+		app.stremioSvc.SetSeerr(app.seerrSvc)
+	}
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticFS))))
@@ -163,6 +187,10 @@ func NewAdminMux(deps AdminDeps) (http.Handler, error) {
 	mux.HandleFunc("PUT /api/servers/{id}", app.requireAuth(true, app.handleAPIServerUpdate))
 	mux.HandleFunc("DELETE /api/servers/{id}", app.requireAuth(true, app.handleAPIServerDelete))
 	mux.HandleFunc("POST /api/servers/{id}/test", app.requireAuth(true, app.handleAPIServerTestID))
+	mux.HandleFunc("GET /api/servers/{id}/seerr", app.requireAuth(true, app.handleAPISeerrGet))
+	mux.HandleFunc("PUT /api/servers/{id}/seerr", app.requireAuth(true, app.handleAPISeerrPut))
+	mux.HandleFunc("DELETE /api/servers/{id}/seerr", app.requireAuth(true, app.handleAPISeerrDelete))
+	mux.HandleFunc("POST /api/servers/{id}/seerr/test", app.requireAuth(true, app.handleAPISeerrTest))
 
 	mux.HandleFunc("GET /api/users", app.requireAuth(true, app.handleAPIUsersList))
 	mux.HandleFunc("POST /api/users", app.requireAuth(true, app.handleAPIUserCreate))
@@ -174,6 +202,13 @@ func NewAdminMux(deps AdminDeps) (http.Handler, error) {
 	mux.HandleFunc("DELETE /api/users/{id}/direct-token", app.requireAuth(true, app.handleAPIUserDirectTokenDisable))
 	mux.HandleFunc("POST /api/users/{id}/reauth", app.requireAuth(true, app.handleAPIUserReauth))
 	mux.HandleFunc("POST /api/users/{id}/lookup", app.requireAuth(true, app.handleAPIUserLookup))
+	mux.HandleFunc("POST /api/users/{id}/seerr/detect-user", app.requireAuth(true, app.handleAPIUserSeerrDetect))
+	mux.HandleFunc("PUT /api/users/{id}/seerr", app.requireAuth(true, app.handleAPIUserSeerrUpdate))
+	mux.HandleFunc("POST /api/users/{id}/sync/nuvio/profiles", app.requireAuth(true, app.handleAPIUserSyncNuvioProfiles))
+	mux.HandleFunc("GET /api/users/{id}/sync", app.requireAuth(true, app.handleAPIUserSyncGet))
+	mux.HandleFunc("PUT /api/users/{id}/sync", app.requireAuth(true, app.handleAPIUserSyncPut))
+	mux.HandleFunc("POST /api/users/{id}/sync/run", app.requireAuth(true, app.handleAPIUserSyncRun))
+	mux.HandleFunc("DELETE /api/users/{id}/sync", app.requireAuth(true, app.handleAPIUserSyncDelete))
 
 	mux.HandleFunc("GET /api/settings", app.requireAuth(true, app.handleAPISettingsGet))
 	mux.HandleFunc("PUT /api/settings", app.requireAuth(true, app.handleAPISettingsUpdate))
@@ -186,6 +221,8 @@ func NewAdminMux(deps AdminDeps) (http.Handler, error) {
 	mux.HandleFunc("POST /servers", app.requireAuth(false, app.handleServerFormCreate))
 	mux.HandleFunc("POST /servers/{id}/update", app.requireAuth(false, app.handleServerFormUpdate))
 	mux.HandleFunc("POST /servers/{id}/delete", app.requireAuth(false, app.handleServerFormDelete))
+	mux.HandleFunc("POST /servers/{id}/seerr", app.requireAuth(false, app.handleServerSeerrFormSubmit))
+	mux.HandleFunc("POST /servers/{id}/seerr/delete", app.requireAuth(false, app.handleServerSeerrFormDelete))
 
 	mux.HandleFunc("GET /users", app.requireAuth(false, app.handleUsersPage))
 	mux.HandleFunc("POST /users", app.requireAuth(false, app.handleUserFormCreate))
@@ -196,6 +233,10 @@ func NewAdminMux(deps AdminDeps) (http.Handler, error) {
 	mux.HandleFunc("POST /users/{id}/direct-token/disable", app.requireAuth(false, app.handleUserFormDirectDisable))
 	mux.HandleFunc("POST /users/{id}/reauth", app.requireAuth(false, app.handleUserFormReauth))
 	mux.HandleFunc("POST /users/{id}/delete", app.requireAuth(false, app.handleUserFormDelete))
+	mux.HandleFunc("POST /users/{id}/seerr", app.requireAuth(false, app.handleUserSeerrFormSubmit))
+	mux.HandleFunc("POST /users/{id}/sync", app.requireAuth(false, app.handleUserSyncFormSubmit))
+	mux.HandleFunc("POST /users/{id}/sync/run", app.requireAuth(false, app.handleUserSyncFormRun))
+	mux.HandleFunc("POST /users/{id}/sync/delete", app.requireAuth(false, app.handleUserSyncFormDelete))
 
 	mux.HandleFunc("GET /settings", app.requireAuth(false, app.handleSettingsPage))
 	mux.HandleFunc("POST /settings", app.requireAuth(false, app.handleSettingsFormSubmit))
@@ -432,6 +473,8 @@ type adminUserDTO struct {
 	EnableImages      bool             `json:"enable_images"`
 	StreamNamePrefix  string           `json:"stream_name_prefix,omitempty"`
 	Enabled           bool             `json:"enabled"`
+	SeerrEnabled      bool             `json:"seerr_enabled"`
+	SeerrUserID       *int             `json:"seerr_user_id,omitempty"`
 	LastSeenAt        *time.Time       `json:"last_seen_at,omitempty"`
 	ManifestURL       string           `json:"manifest_url"`
 	DirectManifestURL string           `json:"direct_manifest_url,omitempty"`
@@ -472,6 +515,8 @@ func (a *adminApp) toUserDTO(u store.User, srvName string, globalDeliveryBase st
 		EnableImages:      u.EnableImages,
 		StreamNamePrefix:  u.StreamNamePrefix,
 		Enabled:           u.Enabled,
+		SeerrEnabled:      u.SeerrEnabled,
+		SeerrUserID:       u.SeerrUserID,
 		LastSeenAt:        u.LastSeenAt,
 		ManifestURL:       manifestURL,
 		DirectManifestURL: directManifestURL,

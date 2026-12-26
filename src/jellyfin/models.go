@@ -125,6 +125,23 @@ type Item struct {
 	Path               string            `json:"Path"`
 	People             []Person          `json:"People"`
 	MediaSources       []MediaSource     `json:"MediaSources"`
+	UserData           *UserData         `json:"UserData,omitempty"`
+}
+
+// UserData models Jellyfin per-user playback progress and watched state returned when Fields includes UserData.
+type UserData struct {
+	PlaybackPositionTicks int64   `json:"PlaybackPositionTicks"`
+	Played                bool    `json:"Played"`
+	LastPlayedDate        string  `json:"LastPlayedDate,omitempty"`
+	PlayedPercentage      float64 `json:"PlayedPercentage,omitempty"`
+}
+
+// UserDataUpdate updates persisted Jellyfin watch state via POST /Users/{userId}/Items/{itemId}/UserData
+// without emitting a live /Sessions/Playing event.
+type UserDataUpdate struct {
+	Played                *bool   `json:"Played,omitempty"`
+	PlaybackPositionTicks *int64  `json:"PlaybackPositionTicks,omitempty"`
+	LastPlayedDate        *string `json:"LastPlayedDate,omitempty"`
 }
 
 // ProviderID looks up a provider ID key case-insensitively (e.g., "imdb", "tmdb", "tvdb").

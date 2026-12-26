@@ -106,6 +106,8 @@ type User struct {
 	AllowedLibraryIDs         []string     `json:"allowed_library_ids"`
 	StreamNamePrefix          string       `json:"stream_name_prefix,omitempty"`
 	Enabled                   bool         `json:"enabled"`
+	SeerrEnabled              bool         `json:"seerr_enabled"`
+	SeerrUserID               *int         `json:"seerr_user_id,omitempty"`
 	LastSeenAt                *time.Time   `json:"last_seen_at,omitempty"`
 	CreatedAt                 time.Time    `json:"created_at"`
 	UpdatedAt                 time.Time    `json:"updated_at"`

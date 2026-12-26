@@ -892,6 +892,18 @@ func (t *Tracker) sendStop(ctx context.Context, sess *session, force bool) {
 	t.logger.Info("playback session stopped", "user_id", sess.userID, "item_id", sess.itemID, "position_ticks", report.PositionTicks)
 }
 
+// IsItemActive reports whether userID currently has an active, non-stopped playback session
+// (proxied or watch_state) for itemID so background syncers defer overwriting resume ticks.
+func (t *Tracker) IsItemActive(userID, itemID string) bool {
+	if t == nil || userID == "" || itemID == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	cur := t.sessions[userID]
+	return cur != nil && !cur.stopped && cur.activated && cur.itemID == itemID
+}
+
 // StopUser immediately stops any active playback session belonging to userID (used on user
 // deletion, disabling, or Proxied manifest token rotation). Safe to call when no session is active.
 func (t *Tracker) StopUser(ctx context.Context, userID string) {

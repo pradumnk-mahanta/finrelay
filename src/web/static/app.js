@@ -78,6 +78,109 @@
       return;
     }
 
+    // Test Seerr server pairing (saved or unsaved URL/API key).
+    const testSeerrBtn = event.target.closest("[data-test-seerr]");
+    if (testSeerrBtn) {
+      const id = testSeerrBtn.getAttribute("data-test-seerr");
+      const urlInput = document.querySelector(testSeerrBtn.getAttribute("data-seerr-url"));
+      const keyInput = document.querySelector(testSeerrBtn.getAttribute("data-seerr-key"));
+      const out = document.querySelector(testSeerrBtn.getAttribute("data-test-out"));
+      if (!out) return;
+      out.textContent = "Testing...";
+      try {
+        const res = await fetch(`/api/servers/${encodeURIComponent(id)}/seerr/test`, {
+          method: "POST",
+          headers: apiHeaders(),
+          body: JSON.stringify({
+            url: urlInput ? urlInput.value : "",
+            api_key: keyInput ? keyInput.value : "",
+          }),
+        });
+        const data = await res.json();
+        out.textContent = data.ok
+          ? `Connected: Seerr v${data.version || "?"}`
+          : `Failed: ${data.error || "unreachable"}`;
+      } catch {
+        out.textContent = "Failed: request error";
+      }
+      return;
+    }
+
+    // Auto-detect Seerr numeric user ID from the FinRelay user's Jellyfin account.
+    const detectSeerrBtn = event.target.closest("[data-detect-seerr-user]");
+    if (detectSeerrBtn) {
+      const userId = detectSeerrBtn.getAttribute("data-detect-seerr-user");
+      const target = document.querySelector(detectSeerrBtn.getAttribute("data-target"));
+      const out = document.querySelector(detectSeerrBtn.getAttribute("data-test-out"));
+      if (out) out.textContent = "Detecting...";
+      try {
+        const res = await fetch(`/api/users/${encodeURIComponent(userId)}/seerr/detect-user`, {
+          method: "POST",
+          headers: apiHeaders(),
+        });
+        const data = await res.json();
+        if (data.ok && data.seerr_user_id) {
+          if (target) target.value = String(data.seerr_user_id);
+          if (out) out.textContent = `Found #${data.seerr_user_id}${data.display_name ? ` (${data.display_name})` : ""}`;
+        } else if (out) {
+          out.textContent = `Not found: ${data.error || "unknown error"}`;
+        }
+      } catch {
+        if (out) out.textContent = "Detection request failed.";
+      }
+      return;
+    }
+
+    // Load Nuvio profiles (1-6) using ephemeral credentials without persisting password.
+    const nuvioBtn = event.target.closest("[data-load-nuvio-profiles]");
+    if (nuvioBtn) {
+      const userId = nuvioBtn.getAttribute("data-load-nuvio-profiles");
+      const emailEl = document.getElementById("nuvio-email");
+      const passEl = document.getElementById("nuvio-password");
+      const baseEl = document.getElementById("nuvio-api-base");
+      const anonEl = document.getElementById("nuvio-anon-key");
+      const selectEl = document.getElementById("nuvio-profile-index");
+      const nameEl = document.getElementById("nuvio-profile-name");
+      const out = document.getElementById("nuvio-profiles-out");
+      if (!emailEl || !passEl || !selectEl) return;
+      if (out) out.textContent = "Loading profiles...";
+      try {
+        const res = await fetch(`/api/users/${encodeURIComponent(userId)}/sync/nuvio/profiles`, {
+          method: "POST",
+          headers: apiHeaders(),
+          body: JSON.stringify({
+            email: emailEl.value,
+            password: passEl.value,
+            api_base_url: baseEl ? baseEl.value : "",
+            anon_key: anonEl ? anonEl.value : "",
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !Array.isArray(data.profiles)) {
+          if (out) out.textContent = `Failed: ${data.error || "could not load profiles"}`;
+          return;
+        }
+        const prev = selectEl.value;
+        selectEl.replaceChildren();
+        for (const p of data.profiles) {
+          const opt = document.createElement("option");
+          opt.value = String(p.profile_index);
+          opt.textContent = `Profile ${p.profile_index}${p.name ? ` — ${p.name}` : ""}`;
+          opt.dataset.profileName = p.name || "";
+          if (String(p.profile_index) === prev) opt.selected = true;
+          selectEl.appendChild(opt);
+        }
+        const selected = selectEl.options[selectEl.selectedIndex];
+        if (selected && nameEl && selected.dataset.profileName) {
+          nameEl.value = selected.dataset.profileName;
+        }
+        if (out) out.textContent = `Loaded ${data.profiles.length} profile(s).`;
+      } catch {
+        if (out) out.textContent = "Failed: request error";
+      }
+      return;
+    }
+
     // Built-in Stremio stream/subtitle lookup tester.
     const lookupBtn = event.target.closest("[data-lookup-user]");
     if (lookupBtn) {
@@ -101,6 +204,18 @@
       }
     }
   });
+
+  // Keep Nuvio profile name synced when switching the loaded profile dropdown.
+  const nuvioProfileSelect = document.getElementById("nuvio-profile-index");
+  if (nuvioProfileSelect) {
+    nuvioProfileSelect.addEventListener("change", () => {
+      const nameEl = document.getElementById("nuvio-profile-name");
+      const selected = nuvioProfileSelect.options[nuvioProfileSelect.selectedIndex];
+      if (nameEl && selected && selected.dataset.profileName !== undefined) {
+        nameEl.value = selected.dataset.profileName;
+      }
+    });
+  }
 
   // Auto-refresh active playback sessions table on Overview page.
   const pollContainer = document.querySelector("[data-sessions-poll]");

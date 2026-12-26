@@ -59,8 +59,8 @@ func TestMigrationsIdempotent(t *testing.T) {
 	if err := st2.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
-	if count != 4 {
-		t.Fatalf("schema_migrations count = %d, want 4", count)
+	if count != 6 {
+		t.Fatalf("schema_migrations count = %d, want 6", count)
 	}
 
 	// Verify upgrading a v2 database with internal_url/public_url preserves existing server rows.

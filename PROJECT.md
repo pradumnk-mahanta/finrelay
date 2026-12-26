@@ -37,7 +37,7 @@ This document defines the architectural vision, core domain rules, security inva
 - Replacing Jellyfin's web client or media manager.
 - Using a single global Jellyfin admin API key.
 - Automatic LAN HTTPS certificate hacks (`local-ip.medicmobile.org` / `network_mode: host`) or self-signed TLS certificates inside FinRelay; TLS termination belongs to a standard reverse proxy (NPMplus, Caddy, Traefik, Nginx) or AIOStreams' relay (`JELLYFIN_IMAGE_DELIVERY=relay`).
-- On-the-fly video transcoding in v1 (planned for Phase 6).
+- On-the-fly video transcoding in v1 (planned for Phase 8).
 
 ---
 
@@ -55,6 +55,8 @@ This document defines the architectural vision, core domain rules, security inva
   - `GET /{token}/stream/{type}/{id}.json`
   - `GET /{token}/subtitles/{type}/{id}.json` (text subtitle tracks — `srt`/`subrip`/`vtt`/`webvtt`/`ass`/`ssa`/`mov_text`, excluding `.sub` and bitmap codecs — ISO-639-2 normalized)
   - `POST /{token}/watch_state/push/{type}/{id}.json` (AIOStreams Watch State v2 push events)
+  - `GET /{token}/watch_state/pull.json` (AIOStreams Watch State v2 pull — Jellyfin watched & Continue Watching progress)
+  - `GET|HEAD /{token}/seerr/request/{type}/{tmdbId}[/{season}].mp4` & `GET|POST /{token}/seerr/confirm/{type}/{tmdbId}[/{season}]` (Seerr missing-media request actions — zero false requests during `/stream`, strictly attributed via `X-Api-User`)
 - CORS headers (`Access-Control-Allow-Origin: *`, `Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS`) are applied across delivery routes; JSON responses use `SetEscapeHTML(false)`.
 - Supported ID prefixes:
   - `jf:` — native Jellyfin item IDs
@@ -107,7 +109,7 @@ This document defines the architectural vision, core domain rules, security inva
 See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for the full language comparison, schema details, and phased completion record.
 
 - **Backend:** Go `1.26.0` (stdlib `net/http`, `html/template`, `embed`, `log/slog`).
-- **Persistence:** Pure-Go SQLite (`modernc.org/sqlite v1.64.0`, WAL mode, `foreign_keys=ON`, embedded SQL migrations `001`–`004`).
+- **Persistence:** Pure-Go SQLite (`modernc.org/sqlite v1.64.0`, WAL mode, `foreign_keys=ON`, embedded SQL migrations `001`–`006`).
 - **Crypto:** Stdlib AES-256-GCM + SHA-256 + `golang.org/x/crypto v0.62.0` (`argon2id`).
 - **Admin Dashboard:** Embedded Go `html/template` + vanilla `app.js` / `style.css` + 256×256 `logo.png` via `go:embed` (single static binary, zero Node build stage).
 - **Versioning & CI:** Single root `VERSION` file (`//go:embed VERSION`, starting at `0.1.0`) with multi-arch (`linux/amd64`, `linux/arm64`) GitHub Actions GHCR publishing (`actions/checkout@v6` for SHA-256 Git repos, auto patch bump on `main` pushes/merges).
@@ -118,10 +120,13 @@ See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for the full language com
 - `VERSION` — single-source-of-truth SemVer string
 - `src/config/` — `FINRELAY_*` env parsing, validation, log redaction
 - `src/crypto/` — master key handling, `v1:` AES-256-GCM, SHA-256 hashing, `argon2id`, token redaction
-- `src/store/` — SQLite WAL store, migrations `001`–`004`, admin/servers/users/settings repositories, direct-token backfill
-- `src/jellyfin/` — per-user Jellyfin client, `ProviderIds` index, ISO-639-2/flag formatting, `MediaInfo` parser
+- `src/store/` — SQLite WAL store, migrations `001`–`006`, admin/servers/users/settings/sync/seerr repositories, direct-token backfill
+- `src/jellyfin/` — per-user Jellyfin client (`UserData` watch-state scan/update), `ProviderIds` index, ISO-639-2/flag formatting, `MediaInfo` parser
+- `src/nuvio/` — Nuvio Supabase Auth + RPC client (rotating refresh tokens, no `p_offset` on progress pull)
+- `src/syncer/` — per-user Nuvio ↔ Jellyfin polled watch-state sync engine (baseline merge, echo suppression, active-playback deferral, single-flight token refresh)
+- `src/seerr/` — Seerr client (`X-Api-Key` + per-user `X-Api-User`), TMDb/Cinemeta verified resolver, pure-Go faststart MP4 status clips, cooldown/rate-limited request service
 - `src/resolver/` — `jf:` / `tt` / `tmdb:` / `tvdb:` parser, TTL cache, per-user `ProviderIds` index cache
-- `src/stremio/` — Stremio & `watch_state` v2 types, URL builders, handlers
+- `src/stremio/` — Stremio & `watch_state` v2 push/pull types, URL builders, handlers (incl. `ErrNotFound` Seerr hook)
 - `src/proxy/` — zero-SSRF constant-memory stream/subtitle/image proxies
 - `src/playback/` — Range-coalesced session tracker + `watch_state` v2 deduplication/in-place upgrade
 - `src/server/` — isolated Delivery (`:7000`) & Admin (`:7001`) servers, REST API, UI handlers, rate limiter
@@ -147,7 +152,7 @@ See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for the full language com
 
 ## 5. Quality & Testing Standards
 
-- **Unit & Integration Tests:** All 9 packages (`config`, `crypto`, `jellyfin`, `playback`, `proxy`, `resolver`, `server`, `store`, `stremio`) use co-located `*_test.go` files and in-process mock `httptest` Jellyfin servers (zero external dependencies required).
+- **Unit & Integration Tests:** All 12 test packages (`config`, `crypto`, `jellyfin`, `nuvio`, `playback`, `proxy`, `resolver`, `seerr`, `server`, `store`, `stremio`, `syncer`) use co-located `*_test.go` files and in-process mock `httptest` servers (zero external dependencies required).
 - **Isolation & Security Tests:** Explicitly cover multi-user isolation, dual-token isolation (`?mode=direct` ignored on Proxied token; `/proxy/*` returns `404` on Direct token), startup backfill & v2→v3 DB migration, `EnableImages=false` gating, Range/`HEAD`/disconnect cancellation, `Content-Disposition` stripping, `watch_state` v2 dedupe & two-id-space resolution, CSRF/rate-limit enforcement, and strict dual-port isolation.
 
 ---

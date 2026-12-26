@@ -21,10 +21,49 @@ type ManifestResource struct {
 	IDPrefixes []string `json:"idPrefixes"`
 }
 
-// WatchStateManifest advertises AIOStreams Watch State v2 push support.
+// WatchStateManifest advertises AIOStreams Watch State v2 push and pull support.
 type WatchStateManifest struct {
 	Version int                     `json:"version"`
 	Push    *WatchStatePushManifest `json:"push,omitempty"`
+	Pull    *WatchStatePullManifest `json:"pull,omitempty"`
+}
+
+// WatchStatePullManifest declares that FinRelay supports AIOStreams watch_state v2 pull.
+type WatchStatePullManifest struct {
+	Scopes []string `json:"scopes,omitempty"`
+}
+
+// WatchStatePullResponse models the response for GET /{token}/watch_state/pull.json.
+type WatchStatePullResponse struct {
+	Entries   []WatchStatePullEntry `json:"entries"`
+	HasMore   bool                  `json:"hasMore"`
+	NextSince string                `json:"nextSince,omitempty"`
+}
+
+// WatchStatePullEntry represents a movie or series watch-state snapshot returned to AIOStreams.
+type WatchStatePullEntry struct {
+	ID        string                 `json:"id"`
+	Type      string                 `json:"type"`
+	Watched   bool                   `json:"watched,omitempty"`
+	Progress  int64                  `json:"progress,omitempty"`
+	Duration  int64                  `json:"duration,omitempty"`
+	UpdatedAt string                 `json:"updatedAt,omitempty"`
+	Seasons   []WatchStatePullSeason `json:"seasons,omitempty"`
+}
+
+// WatchStatePullSeason groups episode watch states inside a series entry.
+type WatchStatePullSeason struct {
+	Season   int                       `json:"season"`
+	Episodes []WatchStatePullEpisode   `json:"episodes"`
+}
+
+// WatchStatePullEpisode represents one episode's watched flag and resume position (ms).
+type WatchStatePullEpisode struct {
+	Episode   int    `json:"episode"`
+	Watched   bool   `json:"watched,omitempty"`
+	Progress  int64  `json:"progress,omitempty"`
+	Duration  int64  `json:"duration,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
 }
 
 // WatchStatePushManifest declares which transition events FinRelay receives from AIOStreams.
@@ -129,7 +168,8 @@ type StreamResponse struct {
 type Stream struct {
 	Name          string              `json:"name"`
 	Description   string              `json:"description"`
-	URL           string              `json:"url"`
+	URL           string              `json:"url,omitempty"`
+	ExternalURL   string              `json:"externalUrl,omitempty"`
 	BehaviorHints StreamBehaviorHints `json:"behaviorHints"`
 }
 
