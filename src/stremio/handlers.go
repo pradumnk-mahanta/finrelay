@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/pradumnk-mahanta/finrelay/src/jellyfin"
 	"github.com/pradumnk-mahanta/finrelay/src/playback"
 	"github.com/pradumnk-mahanta/finrelay/src/resolver"
+	"github.com/pradumnk-mahanta/finrelay/src/seerr"
 	"github.com/pradumnk-mahanta/finrelay/src/store"
 )
 
@@ -35,6 +37,7 @@ type Service struct {
 	jf                 *jellyfin.Client
 	resolver           *resolver.Resolver
 	tracker            *playback.Tracker
+	seerr              *seerr.Service
 	version            string
 	globalDeliveryBase func(ctx context.Context) string
 	catalogSort        func(ctx context.Context) store.CatalogSort
@@ -45,6 +48,11 @@ type Service struct {
 // SetTracker attaches a playback Tracker used to ingest AIOStreams watch_state v2 push events.
 func (s *Service) SetTracker(tr *playback.Tracker) {
 	s.tracker = tr
+}
+
+// SetSeerr attaches an optional Seerr service invoked only on resolver.ErrNotFound in ServeStream.
+func (s *Service) SetSeerr(svc *seerr.Service) {
+	s.seerr = svc
 }
 
 // SetCatalogSort configures the lookup returning the active non-search catalog sort mode.
@@ -142,6 +150,9 @@ func (s *Service) BuildManifest(user *store.User, srv *store.JellyfinServer, vie
 			Version: 2,
 			Push: &WatchStatePushManifest{
 				Events: []string{"start", "pause", "stop", "played", "unplayed"},
+			},
+			Pull: &WatchStatePullManifest{
+				Scopes: []string{"watched", "progress"},
 			},
 		},
 	}
@@ -305,7 +316,24 @@ func (s *Service) ServeStream(w http.ResponseWriter, r *http.Request, user *stor
 
 	itemID, parsed, err := s.resolver.Resolve(r.Context(), user, srv, mediaType, rawID)
 	if err != nil {
-		if errors.Is(err, resolver.ErrNotFound) || errors.Is(err, resolver.ErrUnsupportedID) {
+		if errors.Is(err, resolver.ErrNotFound) {
+			if s.seerr != nil {
+				deliveryBase, _ := s.baseURLs(r, user, srv)
+				if entry := s.seerr.BuildMissingStream(r.Context(), user, srv, deliveryBase, mediaType, rawID); entry != nil {
+					writeJSON(w, http.StatusOK, StreamResponse{Streams: []Stream{{
+						Name:          entry.Name,
+						Description:   entry.Description,
+						URL:           entry.URL,
+						ExternalURL:   entry.ExternalURL,
+						BehaviorHints: StreamBehaviorHints{},
+					}}})
+					return
+				}
+			}
+			writeJSON(w, http.StatusOK, StreamResponse{Streams: []Stream{}})
+			return
+		}
+		if errors.Is(err, resolver.ErrUnsupportedID) {
 			writeJSON(w, http.StatusOK, StreamResponse{Streams: []Stream{}})
 			return
 		}
@@ -541,6 +569,156 @@ func (s *Service) ServeWatchStatePush(w http.ResponseWriter, r *http.Request, us
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ServeWatchStatePull exposes Jellyfin watched items and Continue Watching progress back to
+// AIOStreams via GET /{token}/watch_state/pull.json without calling /Sessions/Playing.
+func (s *Service) ServeWatchStatePull(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
+	sinceRaw := strings.TrimSpace(r.URL.Query().Get("since"))
+	var sinceTime time.Time
+	hasSince := false
+	if sinceRaw != "" {
+		if t, err := time.Parse(time.RFC3339Nano, sinceRaw); err == nil {
+			sinceTime = t.UTC()
+			hasSince = true
+		} else if t, err := time.Parse(time.RFC3339, sinceRaw); err == nil {
+			sinceTime = t.UTC()
+			hasSince = true
+		} else if ms, err := strconv.ParseInt(sinceRaw, 10, 64); err == nil && ms > 0 {
+			if ms < 100_000_000_000 {
+				ms *= 1000
+			}
+			sinceTime = time.UnixMilli(ms).UTC()
+			hasSince = true
+		}
+	}
+
+	creds := credsForUser(user)
+	items, seriesProviders, err := s.jf.GetUserWatchState(r.Context(), srv.URL, creds)
+	if err != nil {
+		s.handleUpstreamError(r.Context(), w, user, err, WatchStatePullResponse{Entries: []WatchStatePullEntry{}})
+		return
+	}
+
+	var maxUpdated time.Time
+	entries := make([]WatchStatePullEntry, 0)
+	seriesMap := make(map[string]map[int][]WatchStatePullEpisode)
+	seriesUpdated := make(map[string]time.Time)
+
+	for _, item := range items {
+		if item.UserData == nil {
+			continue
+		}
+		played := item.UserData.Played
+		progMs := item.UserData.PlaybackPositionTicks / 10_000
+		durMs := item.RunTimeTicks / 10_000
+		if !played && progMs <= 0 {
+			continue
+		}
+		var itemUpdated time.Time
+		if item.UserData.LastPlayedDate != "" {
+			if t, err := time.Parse(time.RFC3339Nano, item.UserData.LastPlayedDate); err == nil {
+				itemUpdated = t.UTC()
+			} else if t, err := time.Parse(time.RFC3339, item.UserData.LastPlayedDate); err == nil {
+				itemUpdated = t.UTC()
+			}
+		}
+		if hasSince && (itemUpdated.IsZero() || !itemUpdated.After(sinceTime)) {
+			continue
+		}
+		if itemUpdated.After(maxUpdated) {
+			maxUpdated = itemUpdated
+		}
+		updatedStr := ""
+		if !itemUpdated.IsZero() {
+			updatedStr = itemUpdated.Format(time.RFC3339)
+		}
+
+		switch {
+		case strings.EqualFold(item.Type, "Movie"):
+			id := preferredStremioID(item)
+			entry := WatchStatePullEntry{
+				ID:        id,
+				Type:      "movie",
+				Watched:   played,
+				UpdatedAt: updatedStr,
+			}
+			if !played && progMs > 0 {
+				entry.Progress = progMs
+				if durMs > 0 {
+					entry.Duration = durMs
+				}
+			}
+			entries = append(entries, entry)
+		case strings.EqualFold(item.Type, "Episode"):
+			if item.ParentIndexNumber == nil || item.IndexNumber == nil {
+				continue
+			}
+			showID := "jf:" + item.SeriesID
+			if providers := seriesProviders[item.SeriesID]; len(providers) > 0 {
+				showID = preferredStremioID(jellyfin.Item{ID: item.SeriesID, ProviderIDs: providers})
+			}
+			season := *item.ParentIndexNumber
+			ep := WatchStatePullEpisode{
+				Episode:   *item.IndexNumber,
+				Watched:   played,
+				UpdatedAt: updatedStr,
+			}
+			if !played && progMs > 0 {
+				ep.Progress = progMs
+				if durMs > 0 {
+					ep.Duration = durMs
+				}
+			}
+			if seriesMap[showID] == nil {
+				seriesMap[showID] = make(map[int][]WatchStatePullEpisode)
+			}
+			seriesMap[showID][season] = append(seriesMap[showID][season], ep)
+			if itemUpdated.After(seriesUpdated[showID]) {
+				seriesUpdated[showID] = itemUpdated
+			}
+		}
+	}
+
+	for showID, seasons := range seriesMap {
+		seasonList := make([]WatchStatePullSeason, 0, len(seasons))
+		for sNum, eps := range seasons {
+			sort.Slice(eps, func(i, j int) bool { return eps[i].Episode < eps[j].Episode })
+			seasonList = append(seasonList, WatchStatePullSeason{
+				Season:   sNum,
+				Episodes: eps,
+			})
+		}
+		sort.Slice(seasonList, func(i, j int) bool { return seasonList[i].Season < seasonList[j].Season })
+		updatedStr := ""
+		if t := seriesUpdated[showID]; !t.IsZero() {
+			updatedStr = t.Format(time.RFC3339)
+		}
+		entries = append(entries, WatchStatePullEntry{
+			ID:        showID,
+			Type:      "series",
+			UpdatedAt: updatedStr,
+			Seasons:   seasonList,
+		})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Type != entries[j].Type {
+			return entries[i].Type < entries[j].Type
+		}
+		return entries[i].ID < entries[j].ID
+	})
+
+	nextSince := sinceRaw
+	if !maxUpdated.IsZero() {
+		nextSince = maxUpdated.Format(time.RFC3339Nano)
+	} else if nextSince == "" {
+		nextSince = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	writeJSON(w, http.StatusOK, WatchStatePullResponse{
+		Entries:   entries,
+		HasMore:   false,
+		NextSince: nextSince,
+	})
 }
 
 func (s *Service) resolveWatchStateItem(

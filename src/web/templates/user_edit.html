@@ -88,6 +88,158 @@
 </section>
 
 <section class="card">
+  <form method="post" action="/users/{{.EditUser.ID}}/seerr">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <div class="card-head">
+      <h2>Seerr Media Requests</h2>
+      <div class="row">
+        {{if and .EditSeerrServer .EditSeerrServer.Enabled}}
+          <span class="badge ok">Server Ready</span>
+        {{else}}
+          <span class="badge warn">Not Configured</span>
+        {{end}}
+        <label class="toggle" title="Allow this user to submit requests to Seerr">
+          <input type="checkbox" name="seerr_enabled" {{if .EditUser.SeerrEnabled}}checked{{end}}>
+          <span class="toggle-slider"></span>
+          <span class="toggle-label">Allow Requests</span>
+        </label>
+      </div>
+    </div>
+    <p class="muted small mb">When a movie or episode is missing from Jellyfin, FinRelay emits a clickable request entry attributed strictly to this user's Seerr account (using Seerr's default Radarr/Sonarr settings).</p>
+    {{if not .EditUserDeliveryBase}}
+    <p class="hint mb">Note: Global Delivery URL is unset. On Manifest Direct without AIOStreams' proxy, HTTPS clients require an HTTPS Delivery URL to open FinRelay's Seerr action URLs.</p>
+    {{end}}
+    <div class="form-grid">
+      <label class="field">
+        <span>Seerr User ID</span>
+        <input type="number" name="seerr_user_id" id="seerr-user-id" min="1" value="{{if .EditUser.SeerrUserID}}{{.EditUser.SeerrUserID}}{{end}}" placeholder="Auto-detect or enter numeric ID">
+      </label>
+      <div class="field">
+        <span>Auto-Discovery</span>
+        <div class="row">
+          <button type="button" class="btn btn-ghost btn-uniform" data-detect-seerr-user="{{.EditUser.ID}}" data-target="#seerr-user-id" data-test-out="#seerr-detect-out">Auto-Detect Seerr User</button>
+          <span class="small muted" id="seerr-detect-out"></span>
+        </div>
+      </div>
+      <div class="form-actions form-actions-end">
+        <button type="submit" class="btn btn-primary btn-uniform">Save Seerr Access</button>
+      </div>
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <h2>Nuvio Watch-State Sync</h2>
+    <div class="row">
+      {{if .EditSyncConfig}}
+        <span class="badge {{if eq .EditSyncConfig.AuthStatus "active"}}ok{{else}}err{{end}}">{{.EditSyncConfig.AuthStatus}}</span>
+        {{if .EditSyncLastStatus}}
+          <span class="badge {{if eq .EditSyncLastStatus "ok"}}ok{{else if eq .EditSyncLastStatus "partial"}}warn{{else}}err{{end}}">{{.EditSyncLastStatus}}</span>
+        {{end}}
+      {{else}}
+        <span class="badge info">Not Connected</span>
+      {{end}}
+    </div>
+  </div>
+  <p class="hint mb">Unofficial Nuvio Supabase sync. Polled watch history &amp; resume positions (not live &ldquo;Now Playing&rdquo;); IMDb-matched titles only. Works seamlessly with Manifest Direct. Passwords are discarded immediately after login.</p>
+  {{if .EditSyncConfig}}
+  <p class="muted small mb">
+    Account: <strong>{{.EditSyncConfig.AccountEmail}}</strong> • Profile {{.EditSyncConfig.ProfileIndex}}{{if .EditSyncConfig.ProfileName}} ({{.EditSyncConfig.ProfileName}}){{end}}
+    {{if .EditSyncConfig.LastSyncAt}} • Last sync: {{.EditSyncConfig.LastSyncAt.Format "2006-01-02 15:04:05 UTC"}} (pulled {{.EditSyncConfig.LastPulledCount}}, pushed {{.EditSyncConfig.LastPushedCount}}, skipped {{.EditSyncConfig.LastSkippedCount}}){{end}}
+  </p>
+  {{if .EditSyncConfig.LastSyncError}}
+  <div class="alert alert-err mb">{{.EditSyncConfig.LastSyncError}}</div>
+  {{end}}
+  {{end}}
+
+  <form method="post" action="/users/{{.EditUser.ID}}/sync" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <label class="field">
+      <span>Nuvio Email</span>
+      <input type="text" name="email" id="nuvio-email" value="{{if .EditSyncConfig}}{{.EditSyncConfig.AccountEmail}}{{end}}" placeholder="you@example.com" required>
+    </label>
+    <label class="field">
+      <span>Nuvio Password {{if .EditSyncConfig}}(leave blank to keep tokens){{end}}</span>
+      <input type="password" name="password" id="nuvio-password" placeholder="{{if .EditSyncConfig}}Enter only to connect/re-auth{{else}}Nuvio password{{end}}" autocomplete="new-password" {{if not .EditSyncConfig}}required{{end}}>
+    </label>
+    <label class="field">
+      <span>Profile</span>
+      <div class="url-row">
+        <select name="profile_index" id="nuvio-profile-index">
+          {{$curIdx := 1}}{{if .EditSyncConfig}}{{$curIdx = .EditSyncConfig.ProfileIndex}}{{end}}
+          <option value="1" {{if eq $curIdx 1}}selected{{end}}>Profile 1</option>
+          <option value="2" {{if eq $curIdx 2}}selected{{end}}>Profile 2</option>
+          <option value="3" {{if eq $curIdx 3}}selected{{end}}>Profile 3</option>
+          <option value="4" {{if eq $curIdx 4}}selected{{end}}>Profile 4</option>
+          <option value="5" {{if eq $curIdx 5}}selected{{end}}>Profile 5</option>
+          <option value="6" {{if eq $curIdx 6}}selected{{end}}>Profile 6</option>
+        </select>
+        <button type="button" class="btn btn-ghost btn-sm" data-load-nuvio-profiles="{{.EditUser.ID}}">Load Profiles</button>
+      </div>
+      <span class="small muted" id="nuvio-profiles-out"></span>
+    </label>
+    <label class="field">
+      <span>Profile Name (optional)</span>
+      <input type="text" name="profile_name" id="nuvio-profile-name" value="{{if .EditSyncConfig}}{{.EditSyncConfig.ProfileName}}{{end}}" placeholder="Main">
+    </label>
+    <label class="field">
+      <span>Sync Direction</span>
+      <select name="direction">
+        {{$dir := "nuvio_to_jellyfin"}}{{if .EditSyncConfig}}{{$dir = .EditSyncConfig.Direction}}{{end}}
+        <option value="nuvio_to_jellyfin" {{if eq $dir "nuvio_to_jellyfin"}}selected{{end}}>Nuvio -&gt; Jellyfin (safest)</option>
+        <option value="bidirectional" {{if eq $dir "bidirectional"}}selected{{end}}>Bidirectional (echo-suppressed)</option>
+        <option value="jellyfin_to_nuvio" {{if eq $dir "jellyfin_to_nuvio"}}selected{{end}}>Jellyfin -&gt; Nuvio</option>
+      </select>
+    </label>
+    <label class="field">
+      <span>Poll Interval (seconds)</span>
+      <input type="number" name="poll_interval_seconds" min="30" max="3600" value="{{if .EditSyncConfig}}{{.EditSyncConfig.PollIntervalSeconds}}{{else}}60{{end}}" required>
+    </label>
+    <div class="checkbox-row">
+      <label class="checkbox-field"><input type="checkbox" name="enabled" {{if or (not .EditSyncConfig) .EditSyncConfig.Enabled}}checked{{end}}><span>Enable background polling</span></label>
+    </div>
+
+    <details class="details-panel full-span">
+      <summary>Advanced (Self-Hosted Supabase)</summary>
+      <div class="form-grid mt">
+        <label class="field">
+          <span>API Base URL</span>
+          <input type="url" name="api_base_url" id="nuvio-api-base" value="{{if .EditSyncConfig}}{{.EditSyncConfig.APIBaseURL}}{{else}}https://api.nuvio.tv{{end}}" placeholder="https://api.nuvio.tv">
+        </label>
+        <label class="field">
+          <span>Supabase Anon / Publishable Key (optional)</span>
+          <input type="password" name="anon_key" id="nuvio-anon-key" placeholder="{{if and .EditSyncConfig .EditSyncConfig.HasAnonKey}}Configured (blank keeps){{else}}Leave blank for default{{end}}" autocomplete="new-password">
+        </label>
+        {{if and .EditSyncConfig .EditSyncConfig.HasAnonKey}}
+        <label class="checkbox-field full-span">
+          <input type="checkbox" name="clear_anon_key">
+          <span>Clear saved anon key</span>
+        </label>
+        {{end}}
+      </div>
+    </details>
+
+    <div class="form-actions form-actions-end">
+      <button type="submit" class="btn btn-primary btn-uniform">{{if .EditSyncConfig}}Save / Re-authenticate{{else}}Connect Nuvio{{end}}</button>
+    </div>
+  </form>
+
+  {{if .EditSyncConfig}}
+  <div class="form-actions form-actions-end mt">
+    <form method="post" action="/users/{{.EditUser.ID}}/sync/run" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <button type="submit" class="btn btn-ghost btn-uniform">Sync Now</button>
+    </form>
+    <form method="post" action="/users/{{.EditUser.ID}}/sync/delete" class="inline-form" data-confirm="Disconnect Nuvio watch-state sync and delete saved tokens and ledger?">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <button type="submit" class="btn btn-danger btn-uniform">Disconnect</button>
+    </form>
+  </div>
+  {{end}}
+</section>
+
+<section class="card">
   <h2>Built-In Stream &amp; Subtitle Lookup Tester</h2>
   <p class="muted small mb">Preview the exact Stremio JSON streams and subtitles AIOStreams receives for this user.</p>
   <div class="lookup-row">

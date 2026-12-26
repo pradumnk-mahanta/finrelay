@@ -9,6 +9,7 @@ import (
 	"github.com/pradumnk-mahanta/finrelay/src/config"
 	"github.com/pradumnk-mahanta/finrelay/src/crypto"
 	"github.com/pradumnk-mahanta/finrelay/src/jellyfin"
+	"github.com/pradumnk-mahanta/finrelay/src/nuvio"
 	"github.com/pradumnk-mahanta/finrelay/src/playback"
 	"github.com/pradumnk-mahanta/finrelay/src/store"
 )
@@ -35,13 +36,18 @@ type pageData struct {
 	IsSetup bool
 
 	// Servers
-	Servers []store.JellyfinServer
+	Servers       []store.JellyfinServer
+	SeerrByServer map[string]*store.SeerrServer
 
 	// Users
-	Users         []adminUserDTO
-	EditUser      *adminUserDTO
-	DefaultMode   store.DeliveryMode
-	GlobalBaseURL string
+	Users                []adminUserDTO
+	EditUser             *adminUserDTO
+	EditSeerrServer      *store.SeerrServer
+	EditSyncConfig       *store.UserSyncConfig
+	EditSyncLastStatus   string
+	EditUserDeliveryBase string
+	DefaultMode          store.DeliveryMode
+	GlobalBaseURL        string
 
 	// Settings
 	Settings store.AppSettings
@@ -64,6 +70,12 @@ var flashMessages = map[string]string{
 	"user_deleted":   "User deleted.",
 	"settings_saved": "Global settings saved.",
 	"password_saved": "Admin password updated. Other sessions have been signed out.",
+	"seerr_saved":    "Seerr configuration saved.",
+	"seerr_deleted":  "Seerr pairing removed.",
+	"user_seerr_saved": "User Seerr settings saved.",
+	"sync_saved":     "Nuvio watch-state sync saved.",
+	"sync_ran":       "Nuvio watch-state sync completed.",
+	"sync_deleted":   "Nuvio watch-state sync disconnected.",
 }
 
 var errorMessages = map[string]string{
@@ -79,6 +91,11 @@ var errorMessages = map[string]string{
 	"password_wrong":       "Current password is incorrect.",
 	"password_invalid":     "New password must be at least 8 characters.",
 	"password_mismatch":    "New passwords do not match.",
+	"seerr_invalid":        "Invalid Seerr configuration. Check URL, API key, and rate limit (1-120).",
+	"user_seerr_invalid":   "Invalid Seerr user ID. Must be a positive integer or empty.",
+	"sync_invalid":         "Invalid Nuvio sync settings. Check profile (1-6), poll interval (30-3600s), URL, and password.",
+	"sync_auth_failed":     "Nuvio rejected those credentials. Check email and password.",
+	"sync_unreachable":     "Could not reach Nuvio or sync failed. See status below.",
 }
 
 func (a *adminApp) basePageData(r *http.Request, title, nav string) pageData {
@@ -252,9 +269,17 @@ func (a *adminApp) handleOverviewPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *adminApp) handleServersPage(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	d := a.basePageData(r, "Jellyfin Servers", "servers")
-	if servers, err := a.st.ListServers(r.Context()); err == nil {
+	if servers, err := a.st.ListServers(ctx); err == nil {
 		d.Servers = servers
+	}
+	d.SeerrByServer = make(map[string]*store.SeerrServer)
+	if seerrList, err := a.st.ListSeerrServers(ctx); err == nil {
+		for i := range seerrList {
+			s := seerrList[i]
+			d.SeerrByServer[s.JellyfinServerID] = &s
+		}
 	}
 	a.renderPage(w, http.StatusOK, "servers.html", d)
 }
@@ -397,6 +422,16 @@ func (a *adminApp) handleUserEditPage(w http.ResponseWriter, r *http.Request) {
 
 	d := a.basePageData(r, "Edit "+u.DisplayName, "users")
 	d.EditUser = &dto
+	d.EditUserDeliveryBase = strings.TrimSpace(globalBase)
+	if seerrSrv, err := a.st.GetSeerrServerByJellyfinServerID(ctx, u.ServerID); err == nil {
+		d.EditSeerrServer = seerrSrv
+	}
+	if syncCfg, err := a.st.GetUserSyncConfig(ctx, id); err == nil {
+		d.EditSyncConfig = syncCfg
+		if syncCfg.LastSyncStatus != nil {
+			d.EditSyncLastStatus = string(*syncCfg.LastSyncStatus)
+		}
+	}
 
 	a.renderPage(w, http.StatusOK, "user_edit.html", d)
 }
@@ -594,4 +629,202 @@ func (a *adminApp) handleSettingsPasswordSubmit(w http.ResponseWriter, r *http.R
 	}
 	a.logger.Info("changed admin password", "admin_id", admin.ID)
 	http.Redirect(w, r, "/settings?msg=password_saved", http.StatusSeeOther)
+}
+
+func (a *adminApp) handleServerSeerrFormSubmit(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	jfServerID := r.PathValue("id")
+	rateLimit := 10
+	if raw := strings.TrimSpace(r.PostFormValue("rate_limit_per_hour")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			http.Redirect(w, r, "/servers?err=seerr_invalid", http.StatusSeeOther)
+			return
+		}
+		rateLimit = n
+	}
+	_, err := a.st.UpsertSeerrServer(r.Context(), store.SeerrServerInput{
+		JellyfinServerID:   jfServerID,
+		Name:               r.PostFormValue("name"),
+		URL:                r.PostFormValue("url"),
+		APIKey:             r.PostFormValue("api_key"),
+		TMDBAPIKey:         r.PostFormValue("tmdb_api_key"),
+		ClearTMDBAPIKey:    r.PostFormValue("clear_tmdb_api_key") == "on",
+		Enabled:            r.PostFormValue("enabled") == "on",
+		ActionMode:         store.SeerrActionMode(strings.TrimSpace(r.PostFormValue("action_mode"))),
+		TVRequestScope:     store.SeerrTVScope(strings.TrimSpace(r.PostFormValue("tv_request_scope"))),
+		Request4K:          r.PostFormValue("request_4k") == "on",
+		ShowExistingStatus: r.PostFormValue("show_existing_status") == "on",
+		RateLimitPerHour:   rateLimit,
+	})
+	if err != nil {
+		http.Redirect(w, r, "/servers?err=seerr_invalid", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/servers?msg=seerr_saved", http.StatusSeeOther)
+}
+
+func (a *adminApp) handleServerSeerrFormDelete(w http.ResponseWriter, r *http.Request) {
+	if err := a.st.DeleteSeerrServerByJellyfinServerID(r.Context(), r.PathValue("id")); err != nil && !errors.Is(err, store.ErrNotFound) {
+		http.Redirect(w, r, "/servers?err=seerr_invalid", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/servers?msg=seerr_deleted", http.StatusSeeOther)
+}
+
+func (a *adminApp) handleUserSeerrFormSubmit(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	userID := r.PathValue("id")
+	var seerrUID *int
+	if raw := strings.TrimSpace(r.PostFormValue("seerr_user_id")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			http.Redirect(w, r, "/users/"+userID+"/edit?err=user_seerr_invalid", http.StatusSeeOther)
+			return
+		}
+		seerrUID = &n
+	}
+	if err := a.st.UpdateUserSeerrSettings(r.Context(), userID, r.PostFormValue("seerr_enabled") == "on", seerrUID); err != nil {
+		http.Redirect(w, r, "/users/"+userID+"/edit?err=user_seerr_invalid", http.StatusSeeOther)
+		return
+	}
+	a.deliveryCache.InvalidateUser(userID)
+	http.Redirect(w, r, "/users/"+userID+"/edit?msg=user_seerr_saved", http.StatusSeeOther)
+}
+
+func (a *adminApp) handleUserSyncFormSubmit(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	ctx := r.Context()
+	userID := r.PathValue("id")
+
+	password := r.PostFormValue("password")
+	if password != "" && !a.checkAuthRateLimit(w, r, false) {
+		return
+	}
+	profileIdx := 1
+	if raw := strings.TrimSpace(r.PostFormValue("profile_index")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 6 {
+			http.Redirect(w, r, "/users/"+userID+"/edit?err=sync_invalid", http.StatusSeeOther)
+			return
+		}
+		profileIdx = n
+	}
+	pollSec := store.DefaultSyncPollSeconds
+	if raw := strings.TrimSpace(r.PostFormValue("poll_interval_seconds")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < store.MinSyncPollSeconds || n > store.MaxSyncPollSeconds {
+			http.Redirect(w, r, "/users/"+userID+"/edit?err=sync_invalid", http.StatusSeeOther)
+			return
+		}
+		pollSec = n
+	}
+
+	existing, _ := a.st.GetUserSyncConfig(ctx, userID)
+	rawBase := strings.TrimSpace(r.PostFormValue("api_base_url"))
+	if rawBase == "" {
+		if existing != nil && existing.APIBaseURL != "" {
+			rawBase = existing.APIBaseURL
+		} else {
+			rawBase = store.DefaultNuvioAPIBaseURL
+		}
+	}
+	apiBaseURL, err := store.NormalizeBaseURL(rawBase, true)
+	if err != nil {
+		http.Redirect(w, r, "/users/"+userID+"/edit?err=sync_invalid", http.StatusSeeOther)
+		return
+	}
+	clearAnon := r.PostFormValue("clear_anon_key") == "on"
+	anonKey := strings.TrimSpace(r.PostFormValue("anon_key"))
+	effAnon := anonKey
+	if !clearAnon && effAnon == "" && existing != nil {
+		effAnon = existing.AnonKey
+	}
+
+	in := store.UserSyncConfigInput{
+		UserID:              userID,
+		Provider:            store.SyncProviderNuvio,
+		Enabled:             r.PostFormValue("enabled") == "on",
+		Direction:           store.SyncDirection(strings.TrimSpace(r.PostFormValue("direction"))),
+		APIBaseURL:          apiBaseURL,
+		AnonKey:             anonKey,
+		ClearAnonKey:        clearAnon,
+		AccountEmail:        strings.TrimSpace(r.PostFormValue("email")),
+		ProfileIndex:        profileIdx,
+		ProfileName:         strings.TrimSpace(r.PostFormValue("profile_name")),
+		PollIntervalSeconds: pollSec,
+		AuthStatus:          store.AuthStatusActive,
+	}
+	if existing != nil && password == "" {
+		in.AuthStatus = existing.AuthStatus
+	}
+
+	if password != "" {
+		email := in.AccountEmail
+		if email == "" && existing != nil {
+			email = existing.AccountEmail
+		}
+		tok, err := a.nuvioClient.SignIn(ctx, apiBaseURL, effAnon, email, password)
+		password = ""
+		if err != nil {
+			if errors.Is(err, nuvio.ErrUnauthorized) {
+				http.Redirect(w, r, "/users/"+userID+"/edit?err=sync_auth_failed", http.StatusSeeOther)
+				return
+			}
+			http.Redirect(w, r, "/users/"+userID+"/edit?err=sync_unreachable", http.StatusSeeOther)
+			return
+		}
+		in.AccountEmail = email
+		in.AccessToken = tok.AccessToken
+		in.RefreshToken = tok.RefreshToken
+		in.TokenExpiresAt = &tok.ExpiresAt
+		in.AuthStatus = store.AuthStatusActive
+		if in.ProfileName == "" {
+			if profiles, err := a.nuvioClient.PullProfiles(ctx, apiBaseURL, effAnon, tok.AccessToken); err == nil {
+				for _, p := range profiles {
+					if p.ProfileIndex == profileIdx {
+						in.ProfileName = p.Name
+						break
+					}
+				}
+			}
+		}
+	} else if existing == nil {
+		http.Redirect(w, r, "/users/"+userID+"/edit?err=sync_invalid", http.StatusSeeOther)
+		return
+	}
+
+	if _, err := a.st.UpsertUserSyncConfig(ctx, in); err != nil {
+		http.Redirect(w, r, "/users/"+userID+"/edit?err=sync_invalid", http.StatusSeeOther)
+		return
+	}
+	if a.syncer != nil {
+		a.syncer.NotifyConfigChanged(userID)
+	}
+	http.Redirect(w, r, "/users/"+userID+"/edit?msg=sync_saved", http.StatusSeeOther)
+}
+
+func (a *adminApp) handleUserSyncFormRun(w http.ResponseWriter, r *http.Request) {
+	userID := r.PathValue("id")
+	if a.syncer == nil {
+		http.Redirect(w, r, "/users/"+userID+"/edit?err=sync_unreachable", http.StatusSeeOther)
+		return
+	}
+	if _, err := a.syncer.SyncUserNow(r.Context(), userID); err != nil {
+		http.Redirect(w, r, "/users/"+userID+"/edit?err=sync_unreachable", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/users/"+userID+"/edit?msg=sync_ran", http.StatusSeeOther)
+}
+
+func (a *adminApp) handleUserSyncFormDelete(w http.ResponseWriter, r *http.Request) {
+	userID := r.PathValue("id")
+	if err := a.st.DeleteUserSyncConfig(r.Context(), userID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		http.Redirect(w, r, "/users/"+userID+"/edit?err=sync_invalid", http.StatusSeeOther)
+		return
+	}
+	if a.syncer != nil {
+		a.syncer.NotifyConfigChanged(userID)
+	}
+	http.Redirect(w, r, "/users/"+userID+"/edit?msg=sync_deleted", http.StatusSeeOther)
 }

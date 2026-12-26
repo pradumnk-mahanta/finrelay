@@ -4,7 +4,7 @@
 
 Instead of sharing a single global Jellyfin API key across everyone, FinRelay authenticates **each user individually** with their own Jellyfin account and automatically issues **two independent manifest URLs per user**: **Manifest Proxied** and **Manifest Direct**. Everyone sees *their* libraries, respects *their* Jellyfin permissions, and logs watch history and playback activity to *their own* Jellyfin profile.
 
-> **Project Status (`v0.1.0`):** **v1 (Phases 0–5) is complete and tested** — per-user Jellyfin auth, dual manifest tokens (`Manifest Proxied` + `Manifest Direct`), dynamic per-library Stremio endpoints (`manifest`, `catalog`, `meta`, `stream`, `subtitles`), embedded 256×256 logo (`GET /logo.png` + HTTPS fallback), per-user `ProviderIds` indexing (reliable IMDb/TMDb/TVDb lookup on stock Jellyfin), zero-SSRF video/subtitle/image proxies, `enable_images` toggle, Range-coalesced playback tracking + AIOStreams `watch_state` v2 push, isolated Admin Dashboard (setup/login, CSRF, rate limiting, servers, users, token rotation, Lookup Tester, live sessions, global settings), and multi-arch Docker/GHCR CI with automatic `VERSION` bumping. See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for the full as-built architecture, deviations log, and Phase 6 backlog.
+> **Project Status (`v0.1.0`):** **Phases 0–5, Phase 6 (Watch-State Sync Ecosystem), and Phase 10 (Seerr Media Request Integration) are implemented and tested** — per-user Jellyfin auth, dual manifest tokens (`Manifest Proxied` + `Manifest Direct`), dynamic per-library Stremio endpoints (`manifest`, `catalog`, `meta`, `stream`, `subtitles`), embedded 256×256 logo (`GET /logo.png` + HTTPS fallback), per-user `ProviderIds` indexing (reliable IMDb/TMDb/TVDb lookup on stock Jellyfin), zero-SSRF video/subtitle/image proxies, `enable_images` toggle, Range-coalesced playback tracking + AIOStreams `watch_state` v2 push & pull, built-in polled Nuvio ↔ Jellyfin watch-state sync (defaulting to `nuvio_to_jellyfin`), Seerr missing-media request integration (`mp4_action` & `external_url` confirm page, per-user `X-Api-User`), isolated Admin Dashboard, and multi-arch Docker/GHCR CI with automatic `VERSION` bumping. See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for the full as-built architecture and remaining roadmap (Phases 7–9).
 
 ---
 
@@ -19,11 +19,16 @@ Instead of sharing a single global Jellyfin API key across everyone, FinRelay au
   - Uses each Jellyfin server's real library views as separate catalogs and displays `FinRelay · <ServerName>` as the addon name.
   - Emits **all** Jellyfin media versions (e.g., 4K + 1080p) with probed resolution, bit depth, HDR/DV, video/audio codecs, channels, duration, file size, filename, `folderName` tags, and audio-only flag labels for AIOStreams' `StreamParser` / formatters.
   - Resolves `jf:`, IMDb (`tt`), TMDb (`tmdb:`), and TVDb (`tvdb:`) IDs reliably via a cached per-user `ProviderIds` index.
-  - Supports **AIOStreams Watch State v2 push** (`start`, `pause`, `stop`, `played`, `unplayed`) for Jellyfin-client playback in AIOStreams.
+  - Supports **AIOStreams Watch State v2 push & pull** (`start`, `pause`, `stop`, `played`, `unplayed` push + `GET /{token}/watch_state/pull.json` Continue Watching / watched pull) for Jellyfin-client playback in AIOStreams.
+- **Nuvio ↔ Jellyfin Watch-State Sync (Built-in, Opt-In):**
+  - Per-user polled sync of IMDb-matched watched movies/episodes and resume positions against Nuvio profiles (`1–6`), defaulting to `nuvio_to_jellyfin` (also supports `bidirectional` with echo suppression and `jellyfin_to_nuvio`), with single-flight rotating refresh token persistence, active-playback deferral, and optional self-hosted Supabase overrides under **Users → Configure & Test**.
+- **Seerr Media Request Integration (Opt-In):**
+  - Pairs Seerr (Overseerr/Jellyseerr) with each Jellyfin server using an encrypted `X-Api-Key` and attributes every request strictly to the mapped FinRelay user (`X-Api-User`), using Seerr's default Radarr/Sonarr settings.
+  - Emits clickable request entries only when a movie or episode is missing from Jellyfin (default `mp4_action` inline status clip, or `external_url` CSRF-protected confirmation page; `HEAD`/browsing never submits requests). Supports optional TMDb API key or verified Cinemeta + Seerr IMDb fallback.
 - **Isolated Admin Dashboard (Separate Port):**
   - **Delivery Port (`7000`):** Serves *only* Stremio/watch_state/proxy endpoints, `/health`, and `/logo.png`.
   - **Admin Port (`7001`):** Manages Jellyfin servers, users, dual manifest tokens, Lookup Tester, live active sessions, and global settings.
-- **Future Transcoding Ready:** Clean architectural boundaries for Jellyfin-delegated HLS transcoding or local FFmpeg workers in Phase 6.
+- **Future Transcoding Ready:** Clean architectural boundaries for Jellyfin-delegated HLS transcoding or local FFmpeg workers in Phase 8.
 
 ---
 
@@ -61,10 +66,13 @@ finrelay/
 ├── src/
 │   ├── config/                           # FINRELAY_* env parsing & validation
 │   ├── crypto/                           # Master key, v1: AES-256-GCM, SHA-256, argon2id
-│   ├── store/                            # SQLite WAL, embedded migrations 001–004, CRUD & token backfill
-│   ├── jellyfin/                         # Per-user Jellyfin client, ProviderIds index, media/lang parsers
+│   ├── store/                            # SQLite WAL, embedded migrations 001–006, CRUD, sync & Seerr repos
+│   ├── jellyfin/                         # Per-user Jellyfin client, UserData sync, ProviderIds index, media/lang parsers
+│   ├── nuvio/                            # Nuvio Supabase Auth + RPC client (rotating refresh tokens)
+│   ├── syncer/                           # Per-user polled Nuvio <-> Jellyfin watch-state sync engine
+│   ├── seerr/                            # Seerr API client, TMDb/Cinemeta resolver, MP4 status clips & request service
 │   ├── resolver/                         # jf:/tt/tmdb:/tvdb: parser + TTL & ProviderIds index caches
-│   ├── stremio/                          # Stremio & watch_state v2 protocol types, URL builders, handlers
+│   ├── stremio/                          # Stremio & watch_state v2 push/pull types, URL builders, handlers
 │   ├── proxy/                            # Zero-SSRF 64 KiB streaming proxies (video Range, srt/vtt, images)
 │   ├── playback/                         # Range-coalesced session tracker + watch_state v2 dedupe
 │   ├── server/                           # Delivery (:7000) & Admin (:7001) routers, REST API, rate limiter
@@ -95,7 +103,7 @@ Or build and run with [Dockerfile](./Dockerfile) and [docker-compose.yml](./dock
 docker compose up --build
 ```
 
-Multi-arch container images (`linux/amd64`, `linux/arm64`) are built and published to `ghcr.io/pradumnk-mahanta/finrelay` by [.github/workflows/docker-publish.yml](./.github/workflows/docker-publish.yml) on pushes to `main` (auto-incrementing the patch version in `VERSION`), `v*` tag pushes (syncing higher tags back to `main`), and manual `workflow_dispatch` runs.
+Multi-arch container images (`linux/amd64`, `linux/arm64`) are built and published to `ghcr.io/pradumnk-mahanta/finrelay` by [.github/workflows/docker-publish.yml](./.github/workflows/docker-publish.yml) on pushes/merges to `main` (auto-incrementing the patch version in `VERSION`).
 
 Verify health on the delivery port:
 
@@ -133,7 +141,9 @@ curl http://localhost:7000/health
 - **Reverse Proxy & SSL:** If clients connect directly to FinRelay through Caddy, Traefik, or NPMplus, route only port `7000`, disable proxy buffering on `/proxy/stream/`, forward `X-Forwarded-Proto`/`X-Forwarded-Host` (or set **Delivery URL** in **Settings**).
 - **Images & SSL:** Serving images to HTTPS clients (AIOStreams / Stremio web) requires HTTPS on the image-serving URL — FinRelay's **Delivery URL** for **Manifest Proxied**, or Jellyfin's **Server URL** for **Manifest Direct** — **or** setting `JELLYFIN_IMAGE_DELIVERY=relay` in AIOStreams so AIOStreams pipes images over its own HTTPS origin. Disabling **Enable Images** omits artwork from catalog/meta responses and returns `404` on `/proxy/image/*` (detail pages can still fall back to AIOStreams' metadata provider, though catalog home-screen cards omit FinRelay posters).
 - **Dual Manifests & AIOStreams Variants:** Because every user has independent **Manifest Proxied** and **Manifest Direct** tokens sharing one Jellyfin account, you can keep **Manifest Proxied** in AIOStreams' Built-in Proxy (`ALLOW_PRIVATE_URLS=true`) for remote devices and switch to **Manifest Direct** (unchecked in `Proxied Addons`) via a conditional `LAN` Variant using `includes(header('x-forwarded-for'), ...)` with `enable`/`disable presets[...]` when using split-horizon DNS at home. Remember that Direct mode requires `Server URL` to be HTTPS for browser clients.
-- **Database Upgrades & Backups:** Pending SQLite migrations (`001`–`004`) and Direct token backfills run automatically on boot. When moving `/data` to another host, stop FinRelay first so WAL flushes cleanly and keep the exact same `FINRELAY_SECRET_KEY` (or `master.key`).
+- **Database Upgrades & Backups:** Pending SQLite migrations (`001`–`006`) and Direct token backfills run automatically on boot. When moving `/data` to another host, stop FinRelay first so WAL flushes cleanly and keep the exact same `FINRELAY_SECRET_KEY` (or `master.key`).
+- **Nuvio Watch-State Sync Limitations:** Nuvio's Supabase RPC API is unofficial and polled (not live "Now Playing"); only IMDb-matched movies/episodes are synced in v1, and unknown-title progress pushes (`Jellyfin -> Nuvio`) are skipped and counted rather than modifying the user's Nuvio library.
+- **Seerr Action Clips & AIOStreams Filters:** Default `mp4_action` clips are generated purely in Go (`src/seerr/clips.go`, H.264 Baseline `I_PCM`, faststart) with zero external dependencies; optional `scripts/generate_seerr_clips.sh` can produce `ffmpeg`-encoded clips with audio. If you enforce strict `requiredResolutions` filters in AIOStreams, add a Stream Expression exception for Seerr request entries. On **Manifest Direct** setups without AIOStreams' proxy, HTTPS clients need an HTTPS **Delivery URL** to reach FinRelay's `/seerr/*` action endpoints.
 
 ### Troubleshooting
 - **Playback not showing in Jellyfin "Now Playing":** Use **Manifest Proxied** (byte-stream tracking activates after `256 KiB` or `2s`) or connect a Jellyfin-compatible client to AIOStreams with `WATCH_STATE_REPORT_ENABLED=true` (`watch_state` v2 push works for both Direct and Proxied). Plain Stremio/Nuvio clients via `manifest.json` only trigger tracking on **Manifest Proxied**.
@@ -145,7 +155,7 @@ curl http://localhost:7000/health
 
 ## Documentation
 
-- **[IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md)** — As-built architecture, database schema, API contracts, Phase 0–5 completion record, Phase 6 backlog, and detailed variations log.
+- **[IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md)** — As-built architecture, database schema, API contracts, Phases 0–6 & 10 completion record, remaining roadmap (Phases 7–9), and detailed variations log.
 - **[PROJECT.md](./PROJECT.md)** — Core architecture principles, domain rules, and security invariants.
 - **[AGENTS.md](./AGENTS.md)** — Guidelines and guardrails for AI coding agents contributing to this repository.
 

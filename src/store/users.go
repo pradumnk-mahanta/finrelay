@@ -63,6 +63,7 @@ const userSelectColumns = `
 	delivery_base_url_override, direct_jellyfin_url_override,
 	show_catalog, enable_search, enable_subtitles, enable_images,
 	allowed_library_ids, stream_name_prefix, enabled,
+	seerr_enabled, seerr_user_id,
 	last_seen_at, created_at, updated_at
 `
 
@@ -543,7 +544,8 @@ func (s *Store) scanAndDecryptUser(row rowScanner) (*User, error) {
 	var directTokenEnc, directTokenHash sql.NullString
 	var authStatus, deliveryMode, libsJSON string
 	var deliveryOverride, directOverride, streamPrefix, lastSeenStr sql.NullString
-	var showCatalog, enableSearch, enableSubtitles, enableImages, enabled int
+	var showCatalog, enableSearch, enableSubtitles, enableImages, enabled, seerrEnabled int
+	var seerrUserID sql.NullInt64
 	var createdStr, updatedStr string
 
 	err := row.Scan(
@@ -555,6 +557,7 @@ func (s *Store) scanAndDecryptUser(row rowScanner) (*User, error) {
 		&deliveryOverride, &directOverride,
 		&showCatalog, &enableSearch, &enableSubtitles, &enableImages,
 		&libsJSON, &streamPrefix, &enabled,
+		&seerrEnabled, &seerrUserID,
 		&lastSeenStr, &createdStr, &updatedStr,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -574,6 +577,11 @@ func (s *Store) scanAndDecryptUser(row rowScanner) (*User, error) {
 	u.EnableImages = enableImages == 1
 	u.StreamNamePrefix = streamPrefix.String
 	u.Enabled = enabled == 1
+	u.SeerrEnabled = seerrEnabled == 1
+	if seerrUserID.Valid && seerrUserID.Int64 > 0 {
+		uid := int(seerrUserID.Int64)
+		u.SeerrUserID = &uid
+	}
 
 	if err := json.Unmarshal([]byte(libsJSON), &u.AllowedLibraryIDs); err != nil {
 		return nil, fmt.Errorf("unmarshal allowed_library_ids for user %s: %w", u.ID, err)

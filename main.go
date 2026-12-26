@@ -16,11 +16,14 @@ import (
 	"github.com/pradumnk-mahanta/finrelay/src/config"
 	"github.com/pradumnk-mahanta/finrelay/src/crypto"
 	"github.com/pradumnk-mahanta/finrelay/src/jellyfin"
+	"github.com/pradumnk-mahanta/finrelay/src/nuvio"
 	"github.com/pradumnk-mahanta/finrelay/src/playback"
 	"github.com/pradumnk-mahanta/finrelay/src/proxy"
 	"github.com/pradumnk-mahanta/finrelay/src/resolver"
+	"github.com/pradumnk-mahanta/finrelay/src/seerr"
 	"github.com/pradumnk-mahanta/finrelay/src/server"
 	"github.com/pradumnk-mahanta/finrelay/src/store"
+	"github.com/pradumnk-mahanta/finrelay/src/syncer"
 )
 
 //go:embed VERSION
@@ -118,8 +121,31 @@ func run() error {
 		Logger:         logger,
 	})
 	proxySvc := proxy.NewService(appVersion, nil, tracker, onUnauthorized, logger)
+	nuvioClient := nuvio.NewClient(nil)
+	syncEngine := syncer.NewEngine(st, jfClient, nuvioClient, syncer.Options{
+		ActivePlayback:         tracker,
+		OnJellyfinUnauthorized: onUnauthorized,
+		Logger:                 logger,
+	})
+	syncEngine.Start()
 
-	deliverySrv := server.NewDeliveryServer(cfg, st, jfClient, idResolver, tracker, proxySvc, deliveryCache, logger, appVersion)
+	seerrClient := seerr.NewClient(nil)
+	tmdbResolver := seerr.NewTMDBResolver(seerrClient, nil, "", "")
+	seerrSvc := seerr.NewService(st, seerrClient, tmdbResolver, logger)
+
+	deliverySrv := server.NewDeliveryServerWithDeps(server.DeliveryDeps{
+		Config:         cfg,
+		Store:          st,
+		Jellyfin:       jfClient,
+		Resolver:       idResolver,
+		Tracker:        tracker,
+		Proxy:          proxySvc,
+		Seerr:          seerrSvc,
+		Cache:          deliveryCache,
+		IsTrustedProxy: cfg.IsTrustedProxy,
+		Logger:         logger,
+		Version:        appVersion,
+	})
 	adminSrv, err := server.NewAdminServer(server.AdminDeps{
 		Config:        cfg,
 		Store:         st,
@@ -127,6 +153,10 @@ func run() error {
 		Resolver:      idResolver,
 		Tracker:       tracker,
 		DeliveryCache: deliveryCache,
+		Nuvio:         nuvioClient,
+		Syncer:        syncEngine,
+		SeerrClient:   seerrClient,
+		SeerrService:  seerrSvc,
 		LogLevel:      &logLevel,
 		Logger:        logger,
 		Version:       appVersion,
@@ -170,6 +200,7 @@ func run() error {
 		}
 	}
 	tracker.Shutdown(shutdownCtx)
+	syncEngine.Stop()
 	deliveryCache.Wait()
 	if err := adminSrv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("shutdown admin server", "error", err)
