@@ -110,7 +110,7 @@ See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for the full language com
 - **Persistence:** Pure-Go SQLite (`modernc.org/sqlite v1.64.0`, WAL mode, `foreign_keys=ON`, embedded SQL migrations `001`–`004`).
 - **Crypto:** Stdlib AES-256-GCM + SHA-256 + `golang.org/x/crypto v0.62.0` (`argon2id`).
 - **Admin Dashboard:** Embedded Go `html/template` + vanilla `app.js` / `style.css` + 256×256 `logo.png` via `go:embed` (single static binary, zero Node build stage).
-- **Versioning & CI:** Single root `VERSION` file (`//go:embed VERSION`, starting at `0.1.0`) with multi-arch (`linux/amd64`, `linux/arm64`) GitHub Actions GHCR publishing (`actions/checkout@v6` for SHA-256 Git repos, auto patch bump on `main` merges, `v*` tag sync).
+- **Versioning & CI:** Single root `VERSION` file (`//go:embed VERSION`, starting at `0.1.0`) with multi-arch (`linux/amd64`, `linux/arm64`) GitHub Actions GHCR publishing (`actions/checkout@v6` for SHA-256 Git repos, auto patch bump on `main` pushes/merges).
 - **Containerization:** Multi-stage `Dockerfile` (`alpine:3.21`, non-root UID/GID `10001`) + `docker-compose.yml` (`hostname: finrelay`, `user: "${PUID:-10001}:${PGID:-10001}"`, `stop_grace_period: 20s`).
 
 ### Repository Structure Overview

@@ -403,7 +403,7 @@ finrelay/
 
 ### [x] Phase 5 — AIOStreams Integration, Hardening & Release Pipeline (Complete)
 - Validated live against Jellyfin `12.4.0` + AIOStreams (HTTPS/SSL relay findings, `JELLYFIN_IMAGE_DELIVERY=relay`, `ALLOW_PRIVATE_URLS`, AIOStreams Variants with `enable`/`disable presets[...]`).
-- Multi-arch (`linux/amd64`, `linux/arm64`) GitHub Actions workflow publishing to GHCR with `VERSION` auto-increment, `v*` tag sync, and `actions/checkout@v6` for SHA-256 Git repos.
+- Multi-arch (`linux/amd64`, `linux/arm64`) GitHub Actions workflow publishing to GHCR on pushes/merges to `main` with `VERSION` auto-increment and `actions/checkout@v6` for SHA-256 Git repos.
 - Documentation (`README.md`, `PROJECT.md`, `IMPLEMENTATION_PLAN.md`, `AGENTS.md`) synchronized with the as-built codebase.
 
 ### [ ] Phase 6 — Future Enhancements (Post-v1 Backlog)
@@ -412,6 +412,7 @@ finrelay/
 - **Jellyfin-Delegated HLS Transcoding:** Opt-in per-user transcoding with HLS playlist rewriting in Proxied Mode and `ActiveEncodings` cleanup on stop.
 - **Optional Local Remuxing / Transcoding:** Bounded FFmpeg worker integration.
 - **Optional Redirect-Beacon Mode:** Lightweight `302` start-detection beacon for Direct Mode without proxying video bytes.
+- **Nuvio ↔ Jellyfin Watch-State Sync (Planned):** Per-user polled sync of watched movies/episodes and resume positions (works with Manifest Direct); see [Section 12](#12-planned-enhancement-nuvio-jellyfin-watch-state-sync).
 - **Standalone Local Subtitles:** Optional IMDb-matched local subtitle folder support.
 - **Prometheus Metrics / Webhooks:** Optional observability endpoints.
 
@@ -436,6 +437,102 @@ The table below tracks every deliberate change made between the original bluepri
 | 11 | **Dashboard Frontend** | Go `html/template` + HTMX | Go `html/template` + minimal vanilla `static/app.js` + `static/style.css` with strict CSP (no `unsafe-inline`), zero third-party JS dependencies, top-right pill toggle, uniform bottom-right action buttons, and 5s `/api/sessions` polling. | Simpler, zero external CDN/runtime dependency, strict CSP compliance. |
 | 12 | **Repo Layout & Go Version** | `cmd/` + `internal/` on Go `1.23+` | `main.go` at repo root, packages under `src/`, co-located `*_test.go` files, Go `1.26.0`, `modernc.org/sqlite v1.64.0`, `golang.org/x/crypto v0.62.0`. | Matches user preference for flatter root/src layout and current dependency requirements. |
 | 13 | **Admin Security & UX** | Basic auth + login cookie | Added `10/min` per-IP auth rate limiter, CSRF token + `Origin` verification, `redactAdminPath`, unauthenticated `/api/status` hiding counts, and Lookup Tester rewriting host port to Delivery port while forcing Proxied preview. | Hardens admin surface and avoids leaking Jellyfin tokens or pasted manifest tokens. |
-| 14 | **CI/CD & Versioning** | Standard `actions/checkout@v4`, branch-based image `VERSION` | Created root `VERSION` (`0.1.0`) embedded via `//go:embed`, `Dockerfile` `ARG VERSION=""`, `actions/checkout@v6` (for SHA-256 Git repos), `push` to `main` + `tags: ['v*']` + `workflow_dispatch`, auto patch bump on merges to `main`, and higher `v*` tag sync back to `main`. | Fixes `main` appearing as Jellyfin device version and resolves SHA-256 repo checkout failures in GitHub Actions. |
+| 14 | **CI/CD & Versioning** | Standard `actions/checkout@v4`, branch-based image `VERSION` | Created root `VERSION` (`0.1.0`) embedded via `//go:embed`, `Dockerfile` `ARG VERSION=""`, `actions/checkout@v6` (for SHA-256 Git repos), `push` to `main` only (removed `pull_request`, `tags: ['v*']`, and `workflow_dispatch`), and auto patch bump on pushes/merges to `main`. | Fixes `main` appearing as Jellyfin device version, resolves SHA-256 repo checkout failures in GitHub Actions, and avoids non-`main` runs. |
 | 15 | **Docker Compose Runtime** | Fixed UID `10001`, default container hostname | Added `user: "${PUID:-10001}:${PGID:-10001}"` (plus optional `PUID`/`PGID` in `.env.example`) and `hostname: finrelay`. | Simplifies host bind-mount permissions and makes `os.Hostname()` default to `finrelay` inside Docker. |
 | 16 | **Original Section 11 Decisions** | Open pre-Phase-0 questions | All resolved: Go selected, embedded templates + vanilla JS selected, multi-server schema retained, Direct Mode supplemented with `watch_state` v2 push (redirect-beacon still optional in Phase 6). | Implementation complete. |
+
+---
+
+## 12. Planned Enhancement: Nuvio-Jellyfin Watch-State Sync
+
+> **Status:** **Planned (not yet implemented).** Captures the design for built-in per-user watch-history and resume-progress sync between **Nuvio** and **Jellyfin** without an extra bridge container, based on the unofficial Supabase RPC contract documented in `rierarizzo/nuvio-aio-bridge` (`docs/nuvio-api.md` / `ARCHITECTURE.md`).
+
+### 12.1 Scope & Limitations
+- **In scope (v1):** Per-user sync of watched movies/episodes and resume positions (`PlaybackPositionTicks` ↔ `position`/`duration` ms) between each user's Nuvio profile (`profile_index` `1–6`) and Jellyfin account, including when playing via **Manifest Direct**.
+- **Explicit non-goals / limitations:**
+  - **Not live "Now Playing":** Nuvio's backend stores persisted watch/progress rows rather than live playback events. Sync is near-real-time polled, and FinRelay must **never** synthesize `POST /Sessions/Playing` calls from polled rows (preserving the *No False Playback Logging* invariant).
+  - **Unofficial API risk:** Nuvio's Supabase RPC endpoints (`sync_pull_*` / `sync_push_*`) are undocumented and may change without notice.
+  - **IMDb IDs only in v1:** Items without a bare IMDb `tt...` ID are skipped rather than guessed. Non-`movie`/`series` rows (e.g., `sport`) and show-level series rows lacking `season`/`episode` are ignored.
+  - **Library / Favorites sync deferred:** `sync_push_library` is a full snapshot replace (a partial read or bug could wipe a large Nuvio library), so it is excluded from v1.
+  - **No plaintext Nuvio passwords:** Only encrypted `access_token` and `refresh_token` values are persisted.
+
+### 12.2 Database Schema (`src/store/migrations/005_watch_sync.sql` + `src/store/sync.go`)
+1. **`user_sync_configs`** (one row per FinRelay user; `user_id` PK, FK → `users.id` `ON DELETE CASCADE`):
+   - `provider` (`'nuvio'`, CHECK constraint leaving room for future providers such as `'stremio'`)
+   - `enabled` (`0|1`), `direction` (`'nuvio_to_jellyfin' | 'jellyfin_to_nuvio' | 'bidirectional'`, default `'nuvio_to_jellyfin'`)
+   - `api_base_url` (validated via `store.NormalizeBaseURL`; default `https://api.nuvio.tv`)
+   - `anon_key_enc` (optional `v1:` encrypted override for self-hosted Supabase backends)
+   - `account_email`, `profile_index` (`1–6`), `profile_name`
+   - `access_token_enc`, `refresh_token_enc` (AES-256-GCM `v1:` — persisting `refresh_token_enc` is required because Nuvio's refresh token is single-use and rotates on every refresh)
+   - `token_expires_at`, `auth_status` (`'active' | 'expired' | 'error'`)
+   - `poll_interval_seconds` (default `60`, bounded `30–3600`)
+   - `last_sync_at`, `last_sync_status` (`'ok' | 'partial' | 'error'`), `last_sync_error` (sanitized), `last_pulled_count`, `last_pushed_count`, `created_at`, `updated_at`
+2. **`user_sync_state`** (persistent cursor & echo-suppression ledger):
+   - PK `(user_id, item_key)` where `item_key` is `movie:<imdb>` or `ep:<imdb>:<season>:<episode>`
+   - `jellyfin_item_id`, `played`, `position_ms`, `duration_ms`, `last_source` (`'nuvio' | 'jellyfin' | 'baseline'`), `last_updated_ms`, `nuvio_progress_key` (required by `sync_delete_watch_progress`), `updated_at`
+- All token/key fields are excluded via `json:"-"` and redacted in `LogValue()`.
+
+### 12.3 Nuvio Client (`src/nuvio/`)
+Stdlib `net/http` only (zero new dependencies), reusing `SameOriginRedirectPolicy` and bounded `io.LimitReader` decoding with typed `ErrUnauthorized`, `ErrRefreshTokenUsed`, and sanitized `APIError`:
+- **Auth:**
+  - `POST {base}/auth/v1/token?grant_type=password` (`SignIn`)
+  - `POST {base}/auth/v1/token?grant_type=refresh_token` (`Refresh`)
+- **RPC (`POST {base}/rest/v1/rpc/{function}`):**
+  - `sync_pull_profiles` (`{}`)
+  - `sync_pull_watched_items` (paginated to exhaustion via `p_page` / `p_page_size`)
+  - `sync_pull_watch_progress` (`{p_profile_id, p_limit}` — explicitly **no** `p_offset`, which returns 404 on PostgREST)
+  - `sync_push_watched_items`, `sync_delete_watched_items`
+  - `sync_push_watch_progress`, `sync_delete_watch_progress` (`{p_progress_key: <progress_key>}`)
+- Keep `sync_pull_library` / `sync_push_library` out of v1.
+
+### 12.4 Jellyfin Watch-State Extensions (`src/jellyfin/`)
+Strictly per-user `Creds` (no shared API key):
+- Add `UserData` (`PlaybackPositionTicks`, `Played`, `LastPlayedDate`, `PlayedPercentage`) to `jellyfin.Item` (requested only in sync queries to keep catalog/meta responses lean).
+- `GetUserWatchState(ctx, baseURL, creds)` — paginated Movies & Episodes scan with `Fields=ProviderIds,UserData,RunTimeTicks,ParentIndexNumber,IndexNumber,SeriesId` plus a Series `ProviderIds` map so episodes resolve to `<showImdb>:<season>:<episode>`.
+- `UpdateItemUserData(ctx, baseURL, creds, itemID, req)` — `POST /Users/{userId}/Items/{itemId}/UserData` updating `Played`, `PlaybackPositionTicks`, and `LastPlayedDate` without calling `/Sessions/Playing`.
+
+### 12.5 Sync Engine (`src/syncer/`)
+- **`TokenManager` (per-user mutex):** Single-flight proactive refresh (e.g., 5 minutes before expiry), atomically persisting rotated `refresh_token_enc` + `access_token_enc` to SQLite before releasing the lock. On `401` or `refresh_token_already_used`, marks `auth_status = 'expired'` and pauses polling that user until re-authenticated.
+- **Scheduler & Lifecycle:** Wired into `main.go`, running per-user non-overlapping syncs at `poll_interval_seconds` with jitter and exponential backoff on transient failures, canceled cleanly before `st.Close()`. Exposes `SyncUserNow(ctx, userID)` for manual triggers.
+- **Reconciliation rules:**
+  - **Filtering:** Skip non-`movie`/`series` rows (e.g., `sport`), show-level series rows without `season`/`episode`, and items missing a bare `tt...` IMDb ID.
+  - **Thresholds:** Treat `positionMs / durationMs >= 0.90` (or `position == duration`) as watched (clearing resume progress rather than pushing 100%). Ignore tiny probes below `5%` or `< 30s`.
+  - **First-run baseline:** When `user_sync_state` is empty, perform a non-destructive merge (union of watched items, newest timestamp wins for progress) and record the baseline so subsequent runs only push/pull deltas.
+  - **Echo suppression:** Only propagate changes differing from `user_sync_state` to prevent ping-pong loops in `bidirectional` mode.
+  - **Partial-read safety:** Any failed Nuvio or Jellyfin read aborts that phase without deleting or clearing existing state.
+  - **Active playback guard:** Check `playback.Tracker` and defer overwriting `PlaybackPositionTicks` for items with an active proxied or `watch_state` session.
+  - **Jellyfin `401` handling:** Invoke the existing `onUnauthorized` hook.
+  - **Nuvio unknown-title progress quirk:** `sync_push_watch_progress` returns `204` but silently drops entries for titles not already in the Nuvio profile's library or watched history; count and report these as skipped in v1 rather than silently modifying the user's Nuvio library.
+
+### 12.6 Admin Dashboard & REST API (Port `7001` only)
+Strictly isolated on the Admin server (no new routes on Delivery port `:7000`):
+- **REST API** (`src/server/admin_api.go`, behind session + CSRF + `Origin` check + auth rate limit on login/profile lookup):
+  - `POST /api/users/{id}/sync/nuvio/profiles` — ephemeral password grant to list profiles (`1–6`); password discarded immediately
+  - `GET /api/users/{id}/sync` — secret-free sync status snapshot
+  - `PUT /api/users/{id}/sync` — connect/re-auth/update profile, direction, poll interval, enabled, and optional self-hosted URL/key
+  - `POST /api/users/{id}/sync/run` — trigger manual sync and return pulled/pushed/skipped counts
+  - `DELETE /api/users/{id}/sync` — disconnect and remove encrypted tokens + `user_sync_state`
+- **UI card** (`src/web/templates/user_edit.html`, `src/server/admin_ui.go`, `src/web/static/app.js`):
+  - Connect flow (Email, Password, Load Profiles dropdown, optional collapsible Advanced section for self-hosted Supabase URL + anon key).
+  - Configured view (Enabled toggle, Direction, Poll Interval, Auth/Sync status badges, last sync timestamp/counts, `Sync Now`, `Re-authenticate`, `Disconnect`).
+  - Inline note explaining that Nuvio sync is unofficial, polled (not live "Now Playing"), and works with Manifest Direct.
+
+### 12.7 Test Plan (`httptest` mocks, zero external deps)
+- **`src/store/store_test.go`:** Migration `005`, encrypted token round-trip, cascade delete on user removal.
+- **`src/nuvio/client_test.go`:** Password grant, rotating refresh token, `refresh_token_already_used`, `sync_pull_watch_progress` asserting no `p_offset`, watched pagination to exhaustion, `sport`/show-level filtering, `progress_key` delete payload.
+- **`src/jellyfin/jellyfin_test.go`:** `GetUserWatchState` pagination, `UserData` parsing, `UpdateItemUserData` payload.
+- **`src/syncer/syncer_test.go`:** Multi-user isolation, single-flight refresh persistence across store reopen, first-run baseline safety, bidirectional echo suppression, partial-read failure safety, active `playback.Tracker` deferral, `90%`/`5%` thresholds, Jellyfin/Nuvio `401` expiry, non-IMDb skip handling.
+- **`src/server/admin_test.go`:** CSRF + rate limiting, zero secret leakage in responses/logs, dual-port isolation (`:7000` rejects sync routes).
+- **Docs sync:** Update `README.md`, `PROJECT.md`, and `IMPLEMENTATION_PLAN.md` upon implementation.
+
+### 12.8 Phased Delivery
+1. **Phase A:** Migration `005`, `src/store/sync.go`, `src/nuvio/`, `src/jellyfin/` `UserData` helpers + tests.
+2. **Phase B:** `src/syncer/` engine + `TokenManager` + `main.go` wiring + tests.
+3. **Phase C:** Admin API/UI card + `admin_test.go` + docs updates.
+4. **Phase D (Optional Follow-up):** Library/Favorites sync, opt-in auto-add to Nuvio library for unknown-title progress, `watchState.pull` endpoint for AIOStreams, and additional providers (Stremio/Trakt/Simkl) behind the same `src/syncer` interface.
+
+### 12.9 Open Decisions (Confirm Before Coding)
+1. **Default direction:** `nuvio_to_jellyfin` (safest default) or `bidirectional`?
+2. **v1 scope:** Watched + resume progress only (recommended), or also Nuvio library ↔ Jellyfin Favorites?
+3. **Unknown-title progress push (Jellyfin → Nuvio):** Skip & report count (recommended), or auto-add the title to Nuvio's library first?
+4. **Self-hosted Supabase fields:** Expose optional `API Base URL` + `Anon Key` under an Advanced section, or target `https://api.nuvio.tv` only at first?

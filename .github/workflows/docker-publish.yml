@@ -4,12 +4,6 @@ on:
   push:
     branches:
       - main
-    tags:
-      - 'v*'
-  pull_request:
-    branches:
-      - main
-  workflow_dispatch:
 
 # Serialize runs per ref so concurrent merges to main never race while bumping VERSION.
 concurrency:
@@ -46,7 +40,6 @@ jobs:
   version:
     name: Resolve & Bump Version
     needs: test
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -54,7 +47,6 @@ jobs:
       version: ${{ steps.bump.outputs.version }}
       minor_version: ${{ steps.bump.outputs.minor_version }}
       sha: ${{ steps.bump.outputs.sha }}
-      is_latest: ${{ steps.bump.outputs.is_latest }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -75,68 +67,25 @@ jobs:
             echo "$raw"
           }
 
-          semver_gt() {
-            local a="$1" b="$2"
-            local a1 a2 a3 b1 b2 b3
-            IFS=. read -r a1 a2 a3 <<< "$a"
-            IFS=. read -r b1 b2 b3 <<< "$b"
-            if (( a1 != b1 )); then (( a1 > b1 )); return; fi
-            if (( a2 != b2 )); then (( a2 > b2 )); return; fi
-            (( a3 > b3 ))
-          }
-
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          BUILD_SHA="${GITHUB_SHA}"
-          IS_LATEST="false"
+          CUR_VER="$(read_semver VERSION)"
+          IFS=. read -r MAJOR MINOR PATCH <<< "$CUR_VER"
+          NEW_VER="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          printf '%s\n' "$NEW_VER" > VERSION
+          git add VERSION
+          git commit -m "chore: bump version to ${NEW_VER} [skip ci]"
+          git push origin HEAD:main
+          BUILD_SHA="$(git rev-parse HEAD)"
 
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAG_VER="${GITHUB_REF#refs/tags/v}"
-            if [[ ! "$TAG_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "Tag '$GITHUB_REF' is not a strict vMAJOR.MINOR.PATCH tag" >&2
-              exit 1
-            fi
-            NEW_VER="$TAG_VER"
-
-            # Sync VERSION on main when the tag is newer so future main merges increment from it.
-            # Only update :latest when the tag is >= main's current VERSION (never on older maintenance tags).
-            git fetch origin main
-            git checkout -B main origin/main
-            MAIN_VER="$(read_semver VERSION)"
-            if semver_gt "$TAG_VER" "$MAIN_VER"; then
-              printf '%s\n' "$TAG_VER" > VERSION
-              git add VERSION
-              git commit -m "chore: sync version to ${TAG_VER} [skip ci]"
-              git push origin HEAD:main
-              IS_LATEST="true"
-            elif [[ "$TAG_VER" == "$MAIN_VER" ]]; then
-              IS_LATEST="true"
-            fi
-          elif [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
-            CUR_VER="$(read_semver VERSION)"
-            IFS=. read -r MAJOR MINOR PATCH <<< "$CUR_VER"
-            NEW_VER="${MAJOR}.${MINOR}.$((PATCH + 1))"
-            printf '%s\n' "$NEW_VER" > VERSION
-            git add VERSION
-            git commit -m "chore: bump version to ${NEW_VER} [skip ci]"
-            git push origin HEAD:main
-            BUILD_SHA="$(git rev-parse HEAD)"
-            IS_LATEST="true"
-          else
-            NEW_VER="$(read_semver VERSION)"
-          fi
-
-          IFS=. read -r OUT_MAJOR OUT_MINOR _ <<< "$NEW_VER"
           echo "version=${NEW_VER}" >> "$GITHUB_OUTPUT"
-          echo "minor_version=${OUT_MAJOR}.${OUT_MINOR}" >> "$GITHUB_OUTPUT"
+          echo "minor_version=${MAJOR}.${MINOR}" >> "$GITHUB_OUTPUT"
           echo "sha=${BUILD_SHA}" >> "$GITHUB_OUTPUT"
-          echo "is_latest=${IS_LATEST}" >> "$GITHUB_OUTPUT"
 
   docker:
     name: Build & Push Image
     needs: [test, version]
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -170,7 +119,7 @@ jobs:
             type=raw,value=${{ needs.version.outputs.minor_version }}
             type=ref,event=branch
             type=sha,prefix=sha-
-            type=raw,value=latest,enable=${{ needs.version.outputs.is_latest == 'true' }}
+            type=raw,value=latest
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v6

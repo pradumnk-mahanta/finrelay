@@ -95,7 +95,7 @@ Or build and run with [Dockerfile](./Dockerfile) and [docker-compose.yml](./dock
 docker compose up --build
 ```
 
-Multi-arch container images (`linux/amd64`, `linux/arm64`) are built and published to `ghcr.io/pradumnk-mahanta/finrelay` by [.github/workflows/docker-publish.yml](./.github/workflows/docker-publish.yml) on pushes to `main` (auto-incrementing the patch version in `VERSION`), `v*` tag pushes (syncing higher tags back to `main`), and manual `workflow_dispatch` runs.
+Multi-arch container images (`linux/amd64`, `linux/arm64`) are built and published to `ghcr.io/pradumnk-mahanta/finrelay` by [.github/workflows/docker-publish.yml](./.github/workflows/docker-publish.yml) on pushes/merges to `main` (auto-incrementing the patch version in `VERSION`).
 
 Verify health on the delivery port:
 
