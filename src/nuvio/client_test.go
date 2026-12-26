@@ -221,3 +221,133 @@ func TestNuvioMapsSupabase400InvalidGrantToUnauthorized(t *testing.T) {
 		t.Fatalf("expected ErrUnauthorized on 400 invalid_grant refresh, got %v", err)
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestNuvioEffectiveAnonKeyDefaultAndIsolation(t *testing.T) {
+	tests := []struct {
+		name     string
+		endpoint string
+		anonKey  string
+		want     string
+	}{
+		{"official default", "https://api.nuvio.tv/auth/v1/token?grant_type=password", "", DefaultAnonKey},
+		{"official port 443 mixed case", "https://API.NUVIO.TV:443/rest/v1/rpc/sync_pull_profiles", "", DefaultAnonKey},
+		{"explicit override", "https://api.nuvio.tv/auth/v1/token", "custom-key", "custom-key"},
+		{"self-hosted custom key", "https://supabase.example.com/auth/v1/token", "self-key", "self-key"},
+		{"self-hosted blank", "https://supabase.example.com/auth/v1/token", "", ""},
+		{"lookalike host blank", "https://api.nuvio.tv.evil.com/auth/v1/token", "", ""},
+		{"plaintext http blank", "http://api.nuvio.tv/auth/v1/token", "", ""},
+		{"custom port blank", "https://api.nuvio.tv:8443/auth/v1/token", "", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := effectiveAnonKey(tc.endpoint, tc.anonKey); got != tc.want {
+				t.Fatalf("effectiveAnonKey(%q, %q) = %q, want %q", tc.endpoint, tc.anonKey, got, tc.want)
+			}
+		})
+	}
+
+	var gotOfficialKey, gotSelfHostedKey string
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Hostname() == "api.nuvio.tv" {
+			gotOfficialKey = r.Header.Get("apikey")
+		} else {
+			gotSelfHostedKey = r.Header.Get("apikey")
+		}
+		rec := httptest.NewRecorder()
+		rec.Header().Set("Content-Type", "application/json")
+		_, _ = rec.WriteString(`{"access_token":"a","refresh_token":"r","expires_in":3600}`)
+		return rec.Result(), nil
+	})
+	c := NewClient(&http.Client{Transport: rt})
+	if _, err := c.SignIn(context.Background(), DefaultBaseURL, "", "u@example.com", "pw"); err != nil {
+		t.Fatalf("SignIn official: %v", err)
+	}
+	if _, err := c.SignIn(context.Background(), "https://selfhosted.example.com", "", "u@example.com", "pw"); err != nil {
+		t.Fatalf("SignIn selfhosted: %v", err)
+	}
+	if gotOfficialKey != DefaultAnonKey {
+		t.Fatalf("expected default apikey on %s, got %q", DefaultBaseURL, gotOfficialKey)
+	}
+	if gotSelfHostedKey != "" {
+		t.Fatalf("expected empty apikey on self-hosted URL, got %q", gotSelfHostedKey)
+	}
+}
+
+func TestNuvioMapsAPIKeyErrorsSeparatelyFromCredentials(t *testing.T) {
+	tests := []struct {
+		name      string
+		status    int
+		wwwAuth   string
+		body      map[string]any
+		wantErr   error
+		notWant   error
+	}{
+		{
+			name:    "kong missing apikey",
+			status:  http.StatusUnauthorized,
+			wwwAuth: "Key",
+			body:    map[string]any{"message": "No API key found in request"},
+			wantErr: ErrInvalidAPIKey,
+			notWant: ErrUnauthorized,
+		},
+		{
+			name:    "kong rejected apikey",
+			status:  http.StatusUnauthorized,
+			wwwAuth: "Key",
+			body:    map[string]any{"message": "Unauthorized"},
+			wantErr: ErrInvalidAPIKey,
+			notWant: ErrUnauthorized,
+		},
+		{
+			name:    "invalid api key message without header",
+			status:  http.StatusUnauthorized,
+			body:    map[string]any{"message": "Invalid API key"},
+			wantErr: ErrInvalidAPIKey,
+			notWant: ErrUnauthorized,
+		},
+		{
+			name:    "bearer jwt expired remains unauthorized",
+			status:  http.StatusUnauthorized,
+			wwwAuth: "Bearer",
+			body:    map[string]any{"message": "JWT expired"},
+			wantErr: ErrUnauthorized,
+			notWant: ErrInvalidAPIKey,
+		},
+		{
+			name:    "gotrue invalid_credentials remains unauthorized",
+			status:  http.StatusBadRequest,
+			body:    map[string]any{"code": 400, "error_code": "invalid_credentials", "msg": "Invalid login credentials"},
+			wantErr: ErrUnauthorized,
+			notWant: ErrInvalidAPIKey,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.wwwAuth != "" {
+					w.Header().Set("WWW-Authenticate", tc.wwwAuth)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_ = json.NewEncoder(w).Encode(tc.body)
+			}))
+			defer srv.Close()
+
+			c := NewClient(srv.Client())
+			_, err := c.SignIn(context.Background(), srv.URL, "", "u@example.com", "pw")
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("expected %v, got %v", tc.wantErr, err)
+			}
+			if errors.Is(err, tc.notWant) {
+				t.Fatalf("did not expect %v, got %v", tc.notWant, err)
+			}
+		})
+	}
+}

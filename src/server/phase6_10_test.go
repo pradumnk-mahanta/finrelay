@@ -493,3 +493,90 @@ func TestWatchStatePullSubsecondSinceAndMultiUserSeerrConfirm(t *testing.T) {
 		t.Fatalf("expected per-user Seerr attribution 11,22, got %q", gotUsers)
 	}
 }
+
+func TestAdminNuvioInvalidAPIKeySurfacesSpecificError(t *testing.T) {
+	nvMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", "Key")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "No API key found in request"})
+	}))
+	defer nvMock.Close()
+
+	cipher, _ := crypto.LoadOrCreateMasterKey("", filepath.Join(t.TempDir(), "master.key"))
+	st, _ := store.Open(context.Background(), filepath.Join(t.TempDir(), "finrelay.db"), cipher)
+	defer st.Close()
+
+	hash, _ := crypto.HashPassword("adminpass123")
+	_, _ = st.CreateFirstAdminAccount(context.Background(), "admin", hash)
+	srv, _ := st.CreateServer(context.Background(), store.ServerInput{Name: "Home", URL: "http://jf:8096", IsDefault: true})
+	user, _ := st.CreateUser(context.Background(), store.CreateUserInput{
+		ServerID: srv.ID, DisplayName: "Alice", JellyfinUsername: "alice",
+		JellyfinUserID: "jf-a", JellyfinAccessToken: "jf-tok", Enabled: true,
+	})
+
+	cfg := &config.Config{DeliveryPort: 7000, AdminPort: 7001}
+	mux, err := NewAdminMux(AdminDeps{
+		Config:  cfg,
+		Store:   st,
+		Nuvio:   nuvio.NewClient(nvMock.Client()),
+		Version: "0.1.0",
+	})
+	if err != nil {
+		t.Fatalf("NewAdminMux: %v", err)
+	}
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"admin","password":"adminpass123"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginRec := httptest.NewRecorder()
+	mux.ServeHTTP(loginRec, loginReq)
+	var loginBody struct {
+		CSRFToken string `json:"csrf_token"`
+	}
+	_ = json.Unmarshal(loginRec.Body.Bytes(), &loginBody)
+	cookies := loginRec.Result().Cookies()
+
+	doJSON := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", loginBody.CSRFToken)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	profilesPayload := `{"email":"a@b.com","password":"pw","api_base_url":"` + nvMock.URL + `"}`
+	profRec := doJSON(http.MethodPost, "/api/users/"+user.ID+"/sync/nuvio/profiles", profilesPayload)
+	if profRec.Code != http.StatusBadGateway || !strings.Contains(profRec.Body.String(), "supabase api key") {
+		t.Fatalf("profiles: want 502 supabase api key error, got %d %s", profRec.Code, profRec.Body.String())
+	}
+	syncPayload := `{"email":"a@b.com","password":"pw","api_base_url":"` + nvMock.URL + `","profile_index":1,"poll_interval_seconds":60,"direction":"nuvio_to_jellyfin","enabled":true}`
+	putRec := doJSON(http.MethodPut, "/api/users/"+user.ID+"/sync", syncPayload)
+	if putRec.Code != http.StatusBadGateway || !strings.Contains(putRec.Body.String(), "supabase api key") {
+		t.Fatalf("sync put: want 502 supabase api key error, got %d %s", putRec.Code, putRec.Body.String())
+	}
+
+	form := url.Values{
+		"csrf_token":            {loginBody.CSRFToken},
+		"email":                 {"a@b.com"},
+		"password":              {"pw"},
+		"api_base_url":          {nvMock.URL},
+		"profile_index":         {"1"},
+		"poll_interval_seconds": {"60"},
+		"direction":             {"nuvio_to_jellyfin"},
+		"enabled":               {"on"},
+	}.Encode()
+	formReq := httptest.NewRequest(http.MethodPost, "/users/"+user.ID+"/sync", strings.NewReader(form))
+	formReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, c := range cookies {
+		formReq.AddCookie(c)
+	}
+	formRec := httptest.NewRecorder()
+	mux.ServeHTTP(formRec, formReq)
+	if formRec.Code != http.StatusSeeOther || !strings.Contains(formRec.Header().Get("Location"), "err=sync_api_key_invalid") {
+		t.Fatalf("form sync: want redirect with err=sync_api_key_invalid, got %d %q", formRec.Code, formRec.Header().Get("Location"))
+	}
+}

@@ -56,6 +56,10 @@ func (a *adminApp) handleAPIUserSyncNuvioProfiles(w http.ResponseWriter, r *http
 	// Discard plaintext password immediately.
 	req.Password = ""
 	if err != nil {
+		if errors.Is(err, nuvio.ErrInvalidAPIKey) {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "nuvio rejected the supabase api key"})
+			return
+		}
 		if errors.Is(err, nuvio.ErrUnauthorized) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "nuvio rejected email or password"})
 			return
@@ -165,6 +169,10 @@ func (a *adminApp) handleAPIUserSyncPut(w http.ResponseWriter, r *http.Request) 
 		tok, err := a.nuvioClient.SignIn(ctx, apiBaseURL, anonKey, email, req.Password)
 		req.Password = ""
 		if err != nil {
+			if errors.Is(err, nuvio.ErrInvalidAPIKey) {
+				writeJSON(w, http.StatusBadGateway, map[string]string{"error": "nuvio rejected the supabase api key"})
+				return
+			}
 			if errors.Is(err, nuvio.ErrUnauthorized) {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "nuvio rejected email or password"})
 				return
