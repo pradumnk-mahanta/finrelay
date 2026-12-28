@@ -6,7 +6,8 @@ This file defines rules, workflows, and guardrails for AI agents working in the 
 
 ## 1. Read First (Sources of Truth)
 
-Before planning or making changes, consult:
+Before planning or making changes:
+0. **Sync `init` with `main` first:** Always pull the latest `main` and rebase `init` onto it (`git pull --rebase origin main`) before starting any new change (see [Section 6](#6-documentation--git-hygiene)).
 1. [PROJECT.md](./PROJECT.md) — Architecture, domain rules, and security invariants.
 2. [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) — Current design, data model, API contracts, and phased roadmap.
 3. [README.md](./README.md) — User-facing documentation and deployment overview.
@@ -85,6 +86,7 @@ Before marking any implementation task complete:
 
 ## 6. Documentation & Git Hygiene
 
+- **Always sync `init` from `main` before new changes:** Before starting any new change on `init`, pull the latest `main` and rebase `init` onto it (`git pull --rebase origin main`). Resolve any conflicts carefully before editing; if `init` already has pushed commits that were rewritten by the rebase, confirm with the user before force-pushing (`--force-with-lease`).
 - Keep `README.md` human-friendly, accurate, and up to date with any new environment variables, ports, or setup steps.
 - Maintain the AI disclosure in `README.md`.
 - Never commit `.env` files, SQLite `.db` files, master keys, or real Jellyfin tokens/URLs.
