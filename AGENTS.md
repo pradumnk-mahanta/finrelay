@@ -87,6 +87,7 @@ Before marking any implementation task complete:
 ## 6. Documentation & Git Hygiene
 
 - **Always sync `init` from `main` before new changes:** Before starting any new change on `init`, pull the latest `main` and rebase `init` onto it (`git pull --rebase origin main`). Resolve any conflicts carefully before editing; if `init` already has pushed commits that were rewritten by the rebase, confirm with the user before force-pushing (`--force-with-lease`).
+- **Always open a PR after pushing to `init`:** Whenever committing and pushing changes to `init`, always create a pull request targeting `main` (if one isn't already open) and share the PR link with the user.
 - Keep `README.md` human-friendly, accurate, and up to date with any new environment variables, ports, or setup steps.
 - Maintain the AI disclosure in `README.md`.
 - Never commit `.env` files, SQLite `.db` files, master keys, or real Jellyfin tokens/URLs.
