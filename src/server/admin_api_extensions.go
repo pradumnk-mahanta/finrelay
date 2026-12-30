@@ -405,14 +405,21 @@ func (a *adminApp) handleAPIUserSeerrUpdate(w http.ResponseWriter, r *http.Reque
 	ctx := r.Context()
 	userID := r.PathValue("id")
 	var req struct {
-		SeerrEnabled bool `json:"seerr_enabled"`
-		SeerrUserID  *int `json:"seerr_user_id"`
+		SeerrEnabled          bool  `json:"seerr_enabled"`
+		SeerrUserID           *int  `json:"seerr_user_id"`
+		SeerrSeparateManifest *bool `json:"seerr_separate_manifest"`
 	}
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 		return
 	}
-	if err := a.st.UpdateUserSeerrSettings(ctx, userID, req.SeerrEnabled, req.SeerrUserID); errors.Is(err, store.ErrNotFound) {
+	var err error
+	if req.SeerrSeparateManifest != nil {
+		err = a.st.UpdateUserSeerrOptions(ctx, userID, req.SeerrEnabled, req.SeerrUserID, *req.SeerrSeparateManifest)
+	} else {
+		err = a.st.UpdateUserSeerrSettings(ctx, userID, req.SeerrEnabled, req.SeerrUserID)
+	}
+	if errors.Is(err, store.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "user not found"})
 		return
 	} else if err != nil {
@@ -421,6 +428,28 @@ func (a *adminApp) handleAPIUserSeerrUpdate(w http.ResponseWriter, r *http.Reque
 	}
 	a.deliveryCache.InvalidateUser(userID)
 	u, err := a.st.GetUser(ctx, userID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to reload user"})
+		return
+	}
+	srvNames := a.serverNameMap(ctx)
+	globalBase, _ := a.st.GetSetting(ctx, store.SettingDefaultDeliveryBaseURL)
+	writeJSON(w, http.StatusOK, a.toUserDTO(*u, srvNames[u.ServerID], globalBase))
+}
+
+func (a *adminApp) handleAPIUserSeerrTokenRotate(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if _, err := a.st.RotateUserSeerrManifestToken(ctx, id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "user not found"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to rotate seerr token"})
+		return
+	}
+	a.deliveryCache.InvalidateUser(id)
+	u, err := a.st.GetUser(ctx, id)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to reload user"})
 		return

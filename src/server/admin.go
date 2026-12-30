@@ -204,6 +204,7 @@ func NewAdminMux(deps AdminDeps) (http.Handler, error) {
 	mux.HandleFunc("POST /api/users/{id}/lookup", app.requireAuth(true, app.handleAPIUserLookup))
 	mux.HandleFunc("POST /api/users/{id}/seerr/detect-user", app.requireAuth(true, app.handleAPIUserSeerrDetect))
 	mux.HandleFunc("PUT /api/users/{id}/seerr", app.requireAuth(true, app.handleAPIUserSeerrUpdate))
+	mux.HandleFunc("POST /api/users/{id}/seerr-token", app.requireAuth(true, app.handleAPIUserSeerrTokenRotate))
 	mux.HandleFunc("POST /api/users/{id}/sync/nuvio/profiles", app.requireAuth(true, app.handleAPIUserSyncNuvioProfiles))
 	mux.HandleFunc("GET /api/users/{id}/sync", app.requireAuth(true, app.handleAPIUserSyncGet))
 	mux.HandleFunc("PUT /api/users/{id}/sync", app.requireAuth(true, app.handleAPIUserSyncPut))
@@ -234,6 +235,7 @@ func NewAdminMux(deps AdminDeps) (http.Handler, error) {
 	mux.HandleFunc("POST /users/{id}/reauth", app.requireAuth(false, app.handleUserFormReauth))
 	mux.HandleFunc("POST /users/{id}/delete", app.requireAuth(false, app.handleUserFormDelete))
 	mux.HandleFunc("POST /users/{id}/seerr", app.requireAuth(false, app.handleUserSeerrFormSubmit))
+	mux.HandleFunc("POST /users/{id}/seerr-token/rotate", app.requireAuth(false, app.handleUserFormSeerrRotate))
 	mux.HandleFunc("POST /users/{id}/sync", app.requireAuth(false, app.handleUserSyncFormSubmit))
 	mux.HandleFunc("POST /users/{id}/sync/run", app.requireAuth(false, app.handleUserSyncFormRun))
 	mux.HandleFunc("POST /users/{id}/sync/delete", app.requireAuth(false, app.handleUserSyncFormDelete))
@@ -459,25 +461,28 @@ func (a *adminApp) activeSessions() []playback.ActiveSessionSnapshot {
 }
 
 type adminUserDTO struct {
-	ID                string           `json:"id"`
-	ServerID          string           `json:"server_id"`
-	ServerName        string           `json:"server_name,omitempty"`
-	DisplayName       string           `json:"display_name"`
-	JellyfinUsername  string           `json:"jellyfin_username"`
-	JellyfinUserID    string           `json:"jellyfin_user_id"`
-	JellyfinDeviceID  string           `json:"jellyfin_device_id"`
-	AuthStatus        store.AuthStatus `json:"auth_status"`
-	ShowCatalog       bool             `json:"show_catalog"`
-	EnableSearch      bool             `json:"enable_search"`
-	EnableSubtitles   bool             `json:"enable_subtitles"`
-	EnableImages      bool             `json:"enable_images"`
-	StreamNamePrefix  string           `json:"stream_name_prefix,omitempty"`
-	Enabled           bool             `json:"enabled"`
-	SeerrEnabled      bool             `json:"seerr_enabled"`
-	SeerrUserID       *int             `json:"seerr_user_id,omitempty"`
-	LastSeenAt        *time.Time       `json:"last_seen_at,omitempty"`
-	ManifestURL       string           `json:"manifest_url"`
-	DirectManifestURL string           `json:"direct_manifest_url,omitempty"`
+	ID                    string           `json:"id"`
+	ServerID              string           `json:"server_id"`
+	ServerName            string           `json:"server_name,omitempty"`
+	DisplayName           string           `json:"display_name"`
+	JellyfinUsername      string           `json:"jellyfin_username"`
+	JellyfinUserID        string           `json:"jellyfin_user_id"`
+	JellyfinDeviceID      string           `json:"jellyfin_device_id"`
+	AuthStatus            store.AuthStatus `json:"auth_status"`
+	ShowCatalog           bool             `json:"show_catalog"`
+	EnableSearch          bool             `json:"enable_search"`
+	EnableSubtitles       bool             `json:"enable_subtitles"`
+	EnableMeta            bool             `json:"enable_meta"`
+	EnableImages          bool             `json:"enable_images"`
+	StreamNamePrefix      string           `json:"stream_name_prefix,omitempty"`
+	Enabled               bool             `json:"enabled"`
+	SeerrEnabled          bool             `json:"seerr_enabled"`
+	SeerrUserID           *int             `json:"seerr_user_id,omitempty"`
+	SeerrSeparateManifest bool             `json:"seerr_separate_manifest"`
+	LastSeenAt            *time.Time       `json:"last_seen_at,omitempty"`
+	ManifestURL           string           `json:"manifest_url"`
+	DirectManifestURL     string           `json:"direct_manifest_url,omitempty"`
+	SeerrManifestURL      string           `json:"seerr_manifest_url,omitempty"`
 }
 
 func defaultDeliveryHost() string {
@@ -500,26 +505,33 @@ func (a *adminApp) toUserDTO(u store.User, srvName string, globalDeliveryBase st
 	if u.DirectManifestToken != "" {
 		directManifestURL = fmt.Sprintf("%s/%s/manifest.json", base, u.DirectManifestToken)
 	}
+	seerrManifestURL := ""
+	if u.SeerrEnabled && u.SeerrSeparateManifest && u.SeerrManifestToken != "" {
+		seerrManifestURL = fmt.Sprintf("%s/%s/manifest.json", base, u.SeerrManifestToken)
+	}
 	return adminUserDTO{
-		ID:                u.ID,
-		ServerID:          u.ServerID,
-		ServerName:        srvName,
-		DisplayName:       u.DisplayName,
-		JellyfinUsername:  u.JellyfinUsername,
-		JellyfinUserID:    u.JellyfinUserID,
-		JellyfinDeviceID:  u.JellyfinDeviceID,
-		AuthStatus:        u.AuthStatus,
-		ShowCatalog:       u.ShowCatalog,
-		EnableSearch:      u.EnableSearch,
-		EnableSubtitles:   u.EnableSubtitles,
-		EnableImages:      u.EnableImages,
-		StreamNamePrefix:  u.StreamNamePrefix,
-		Enabled:           u.Enabled,
-		SeerrEnabled:      u.SeerrEnabled,
-		SeerrUserID:       u.SeerrUserID,
-		LastSeenAt:        u.LastSeenAt,
-		ManifestURL:       manifestURL,
-		DirectManifestURL: directManifestURL,
+		ID:                    u.ID,
+		ServerID:              u.ServerID,
+		ServerName:            srvName,
+		DisplayName:           u.DisplayName,
+		JellyfinUsername:      u.JellyfinUsername,
+		JellyfinUserID:        u.JellyfinUserID,
+		JellyfinDeviceID:      u.JellyfinDeviceID,
+		AuthStatus:            u.AuthStatus,
+		ShowCatalog:           u.ShowCatalog,
+		EnableSearch:          u.EnableSearch,
+		EnableSubtitles:       u.EnableSubtitles,
+		EnableMeta:            u.EnableMeta,
+		EnableImages:          u.EnableImages,
+		StreamNamePrefix:      u.StreamNamePrefix,
+		Enabled:               u.Enabled,
+		SeerrEnabled:          u.SeerrEnabled,
+		SeerrUserID:           u.SeerrUserID,
+		SeerrSeparateManifest: u.SeerrSeparateManifest,
+		LastSeenAt:            u.LastSeenAt,
+		ManifestURL:           manifestURL,
+		DirectManifestURL:     directManifestURL,
+		SeerrManifestURL:      seerrManifestURL,
 	}
 }
 

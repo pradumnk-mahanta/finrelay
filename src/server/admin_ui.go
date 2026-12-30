@@ -15,13 +15,13 @@ import (
 )
 
 type pageData struct {
-	Title        string
-	Nav          string
-	Version      string
-	AdminUser    string
-	CSRFToken    string
-	Flash        string
-	Error        string
+	Title               string
+	Nav                 string
+	Version             string
+	AdminUser           string
+	CSRFToken           string
+	Flash               string
+	Error               string
 	DeliveryPort        int
 	DefaultDeliveryHost string
 	AdminPort           int
@@ -59,23 +59,24 @@ type pageData struct {
 }
 
 var flashMessages = map[string]string{
-	"server_saved":   "Jellyfin server saved.",
-	"server_deleted": "Jellyfin server deleted.",
-	"user_created":   "User authenticated and manifest URL created.",
-	"user_saved":     "User settings saved.",
+	"server_saved":          "Jellyfin server saved.",
+	"server_deleted":        "Jellyfin server deleted.",
+	"user_created":          "User authenticated and manifest URL created.",
+	"user_saved":            "User settings saved.",
 	"token_rotated":         "Proxied manifest token rotated. The previous URL is now invalid.",
 	"direct_token_rotated":  "Direct manifest token rotated. The previous URL is now invalid.",
 	"direct_token_disabled": "Direct manifest URL disabled. It now returns 404.",
-	"user_reauthed":  "Jellyfin credentials refreshed.",
-	"user_deleted":   "User deleted.",
-	"settings_saved": "Global settings saved.",
-	"password_saved": "Admin password updated. Other sessions have been signed out.",
-	"seerr_saved":    "Seerr configuration saved.",
-	"seerr_deleted":  "Seerr pairing removed.",
-	"user_seerr_saved": "User Seerr settings saved.",
-	"sync_saved":     "Nuvio watch-state sync saved.",
-	"sync_ran":       "Nuvio watch-state sync completed.",
-	"sync_deleted":   "Nuvio watch-state sync disconnected.",
+	"user_reauthed":         "Jellyfin credentials refreshed.",
+	"user_deleted":          "User deleted.",
+	"settings_saved":        "Global settings saved.",
+	"password_saved":        "Admin password updated. Other sessions have been signed out.",
+	"seerr_saved":           "Seerr configuration saved.",
+	"seerr_deleted":         "Seerr pairing removed.",
+	"user_seerr_saved":      "User Seerr settings saved.",
+	"seerr_token_rotated":   "Seerr manifest token rotated. The previous URL is now invalid.",
+	"sync_saved":            "Nuvio watch-state sync saved.",
+	"sync_ran":              "Nuvio watch-state sync completed.",
+	"sync_deleted":          "Nuvio watch-state sync disconnected.",
 }
 
 var errorMessages = map[string]string{
@@ -101,12 +102,12 @@ var errorMessages = map[string]string{
 
 func (a *adminApp) basePageData(r *http.Request, title, nav string) pageData {
 	d := pageData{
-		Title:        title,
-		Nav:          nav,
-		Version:      a.version,
-		CSRFToken:    currentCSRFFromCtx(r.Context()),
-		Flash:        flashMessages[r.URL.Query().Get("msg")],
-		Error:        errorMessages[r.URL.Query().Get("err")],
+		Title:               title,
+		Nav:                 nav,
+		Version:             a.version,
+		CSRFToken:           currentCSRFFromCtx(r.Context()),
+		Flash:               flashMessages[r.URL.Query().Get("msg")],
+		Error:               errorMessages[r.URL.Query().Get("err")],
 		DeliveryPort:        a.deliveryPort(),
 		DefaultDeliveryHost: defaultDeliveryHost(),
 		AdminPort:           a.adminPort(),
@@ -382,6 +383,7 @@ func (a *adminApp) handleUserFormCreate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	enableMeta := r.PostFormValue("enable_meta") == "on"
 	_, err = a.st.CreateUser(ctx, store.CreateUserInput{
 		ID:                  userID,
 		ServerID:            srv.ID,
@@ -393,7 +395,8 @@ func (a *adminApp) handleUserFormCreate(w http.ResponseWriter, r *http.Request) 
 		ShowCatalog:         r.PostFormValue("show_catalog") == "on",
 		EnableSearch:        r.PostFormValue("enable_search") == "on",
 		EnableSubtitles:     r.PostFormValue("enable_subtitles") == "on",
-		EnableImages:        r.PostFormValue("enable_images") == "on",
+		EnableMeta:          &enableMeta,
+		EnableImages:        enableMeta,
 		StreamNamePrefix:    r.PostFormValue("stream_name_prefix"),
 		Enabled:             true,
 	})
@@ -440,6 +443,7 @@ func (a *adminApp) handleUserEditPage(w http.ResponseWriter, r *http.Request) {
 func (a *adminApp) handleUserFormUpdate(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	id := r.PathValue("id")
+	enableMeta := r.PostFormValue("enable_meta") == "on"
 	_, err := a.st.UpdateUser(r.Context(), id, store.UpdateUserInput{
 		DisplayName:               r.PostFormValue("display_name"),
 		DeliveryMode:              store.DeliveryModeProxied,
@@ -448,7 +452,8 @@ func (a *adminApp) handleUserFormUpdate(w http.ResponseWriter, r *http.Request) 
 		ShowCatalog:               r.PostFormValue("show_catalog") == "on",
 		EnableSearch:              r.PostFormValue("enable_search") == "on",
 		EnableSubtitles:           r.PostFormValue("enable_subtitles") == "on",
-		EnableImages:              r.PostFormValue("enable_images") == "on",
+		EnableMeta:                &enableMeta,
+		EnableImages:              enableMeta,
 		AllowedLibraryIDs:         []string{},
 		StreamNamePrefix:          r.PostFormValue("stream_name_prefix"),
 		Enabled:                   r.PostFormValue("enabled") == "on",
@@ -685,12 +690,23 @@ func (a *adminApp) handleUserSeerrFormSubmit(w http.ResponseWriter, r *http.Requ
 		}
 		seerrUID = &n
 	}
-	if err := a.st.UpdateUserSeerrSettings(r.Context(), userID, r.PostFormValue("seerr_enabled") == "on", seerrUID); err != nil {
+	separateManifest := r.PostFormValue("seerr_separate_manifest") == "on"
+	if err := a.st.UpdateUserSeerrOptions(r.Context(), userID, r.PostFormValue("seerr_enabled") == "on", seerrUID, separateManifest); err != nil {
 		http.Redirect(w, r, "/users/"+userID+"/edit?err=user_seerr_invalid", http.StatusSeeOther)
 		return
 	}
 	a.deliveryCache.InvalidateUser(userID)
 	http.Redirect(w, r, "/users/"+userID+"/edit?msg=user_seerr_saved", http.StatusSeeOther)
+}
+
+func (a *adminApp) handleUserFormSeerrRotate(w http.ResponseWriter, r *http.Request) {
+	userID := r.PathValue("id")
+	if _, err := a.st.RotateUserSeerrManifestToken(r.Context(), userID); err != nil {
+		a.renderError(w, r, http.StatusNotFound, "User Not Found", "Could not rotate Seerr manifest token for this user.")
+		return
+	}
+	a.deliveryCache.InvalidateUser(userID)
+	http.Redirect(w, r, "/users/"+userID+"/edit?msg=seerr_token_rotated", http.StatusSeeOther)
 }
 
 func (a *adminApp) handleUserSyncFormSubmit(w http.ResponseWriter, r *http.Request) {

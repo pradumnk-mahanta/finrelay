@@ -59,8 +59,8 @@ func TestMigrationsIdempotent(t *testing.T) {
 	if err := st2.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
-	if count != 6 {
-		t.Fatalf("schema_migrations count = %d, want 6", count)
+	if count != 8 {
+		t.Fatalf("schema_migrations count = %d, want 8", count)
 	}
 
 	// Verify upgrading a v2 database with internal_url/public_url preserves existing server rows.
@@ -281,6 +281,32 @@ func TestUsersEncryptionIsolationAndTokenRotation(t *testing.T) {
 
 	if alice.JellyfinDeviceID == bob.JellyfinDeviceID {
 		t.Fatalf("users must have unique DeviceIDs")
+	}
+	if !alice.EnableMeta || !bob.EnableMeta {
+		t.Fatalf("expected EnableMeta to default to true: alice=%v bob=%v", alice.EnableMeta, bob.EnableMeta)
+	}
+	metaFalse := false
+	if updated, err := st.UpdateUser(ctx, alice.ID, UpdateUserInput{
+		DisplayName: alice.DisplayName, DeliveryMode: alice.DeliveryMode,
+		ShowCatalog: alice.ShowCatalog, EnableSearch: alice.EnableSearch, EnableSubtitles: alice.EnableSubtitles,
+		EnableMeta: &metaFalse, EnableImages: alice.EnableImages, AllowedLibraryIDs: alice.AllowedLibraryIDs, Enabled: alice.Enabled,
+	}); err != nil || updated.EnableMeta {
+		t.Fatalf("expected EnableMeta=false after explicit update: updated=%+v err=%v", updated, err)
+	}
+	if preserved, err := st.UpdateUser(ctx, alice.ID, UpdateUserInput{
+		DisplayName: alice.DisplayName, DeliveryMode: alice.DeliveryMode,
+		ShowCatalog: alice.ShowCatalog, EnableSearch: alice.EnableSearch, EnableSubtitles: alice.EnableSubtitles,
+		EnableImages: alice.EnableImages, AllowedLibraryIDs: alice.AllowedLibraryIDs, Enabled: alice.Enabled,
+	}); err != nil || preserved.EnableMeta {
+		t.Fatalf("expected nil EnableMeta to preserve false: preserved=%+v err=%v", preserved, err)
+	}
+	metaTrue := true
+	if restored, err := st.UpdateUser(ctx, alice.ID, UpdateUserInput{
+		DisplayName: alice.DisplayName, DeliveryMode: alice.DeliveryMode,
+		ShowCatalog: alice.ShowCatalog, EnableSearch: alice.EnableSearch, EnableSubtitles: alice.EnableSubtitles,
+		EnableMeta: &metaTrue, EnableImages: alice.EnableImages, AllowedLibraryIDs: alice.AllowedLibraryIDs, Enabled: alice.Enabled,
+	}); err != nil || !restored.EnableMeta {
+		t.Fatalf("expected EnableMeta=true after restoring: restored=%+v err=%v", restored, err)
 	}
 
 	// Verify encryption at rest directly in SQLite.

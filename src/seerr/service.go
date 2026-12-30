@@ -41,17 +41,17 @@ type StreamEntry struct {
 
 // MediaAvailability describes the state shown on the confirm page or stream entry.
 type MediaAvailability struct {
-	TMDBID       int
-	Title        string
-	MediaType    string // "movie" or "series"
-	Season       *int
-	Scope        store.SeerrTVScope
-	Status       int // MediaStatus* constant
-	CanRequest   bool
-	StatusLabel  string
-	ActionLabel  string
-	Request4K    bool
-	SeerrName    string
+	TMDBID      int
+	Title       string
+	MediaType   string // "movie" or "series"
+	Season      *int
+	Scope       store.SeerrTVScope
+	Status      int // MediaStatus* constant
+	CanRequest  bool
+	StatusLabel string
+	ActionLabel string
+	Request4K   bool
+	SeerrName   string
 }
 
 type cachedDetail struct {
@@ -106,10 +106,24 @@ func NewService(st *store.Store, client *Client, tmdb *TMDBResolver, logger *slo
 	}
 }
 
+// GetServer returns the Seerr server pairing configured for a Jellyfin server ID.
+func (s *Service) GetServer(ctx context.Context, jfServerID string) (*store.SeerrServer, error) {
+	if s == nil || s.st == nil {
+		return nil, store.ErrNotFound
+	}
+	return s.st.GetSeerrServerByJellyfinServerID(ctx, jfServerID)
+}
+
 // BuildMissingStream checks whether a missing Jellyfin title can be requested in Seerr and returns
 // a Stremio stream entry (or nil if Seerr is disabled/unmapped/unresolvable).
 // Never calls POST /api/v1/request.
 func (s *Service) BuildMissingStream(ctx context.Context, user *store.User, srv *store.JellyfinServer, deliveryBase, mediaType, rawID string) *StreamEntry {
+	return s.BuildMissingStreamWithToken(ctx, user, srv, deliveryBase, "", mediaType, rawID)
+}
+
+// BuildMissingStreamWithToken works like BuildMissingStream, embedding actionToken in returned
+// Seerr request/confirm URLs when non-empty so Seerr-only manifests never leak FinRelay tokens.
+func (s *Service) BuildMissingStreamWithToken(ctx context.Context, user *store.User, srv *store.JellyfinServer, deliveryBase, actionToken, mediaType, rawID string) *StreamEntry {
 	if s == nil || user == nil || srv == nil || !user.SeerrEnabled || user.SeerrUserID == nil || *user.SeerrUserID <= 0 {
 		return nil
 	}
@@ -157,10 +171,14 @@ func (s *Service) BuildMissingStream(ctx context.Context, user *store.User, srv 
 		Description: strings.Join(descLines, "\n"),
 	}
 
-	// Choose the token that matches the active request mode without leaking Seerr URL/API key.
-	tok := user.ManifestToken
-	if user.DeliveryMode == store.DeliveryModeDirect && user.DirectManifestToken != "" {
-		tok = user.DirectManifestToken
+	// Choose the token that matches the active manifest without leaking Seerr URL/API key
+	// or cross-leaking FinRelay's Proxied/Direct tokens into a dedicated Seerr manifest.
+	tok := actionToken
+	if tok == "" {
+		tok = user.ManifestToken
+		if user.DeliveryMode == store.DeliveryModeDirect && user.DirectManifestToken != "" {
+			tok = user.DirectManifestToken
+		}
 	}
 
 	seasonPath := ""

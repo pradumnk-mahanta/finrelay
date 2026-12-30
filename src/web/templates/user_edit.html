@@ -48,6 +48,21 @@
     </form>
     {{end}}
   </div>
+
+  {{if .EditUser.SeerrManifestURL}}
+  <div class="url-box mt">
+    <span class="label">Manifest Seerr</span>
+    <div class="url-row">
+      <input type="text" readonly value="{{.EditUser.SeerrManifestURL}}" id="edit-seerr-manifest">
+      <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#edit-seerr-manifest">Copy</button>
+    </div>
+    <p class="hint mt-sm">Stream-only manifest for missing-media Seerr requests. FinRelay manifests omit Seerr entries while Separate Seerr Manifest is enabled.</p>
+    <form method="post" action="/users/{{.EditUser.ID}}/seerr-token/rotate" class="form-actions form-actions-end mt" data-confirm="Rotate Manifest Seerr token? The previous URL will immediately return 404.">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <button type="submit" class="btn btn-primary btn-uniform">Rotate Seerr Token</button>
+    </form>
+  </div>
+  {{end}}
 </section>
 
 <section class="card">
@@ -71,13 +86,14 @@
         <input type="text" name="stream_name_prefix" value="{{.EditUser.StreamNamePrefix}}" placeholder="FinRelay">
       </label>
       <div class="checkbox-row">
-        <label class="checkbox-field"><input type="checkbox" name="show_catalog" {{if .EditUser.ShowCatalog}}checked{{end}}><span>Show Discover/Home Catalogs</span></label>
-        <label class="checkbox-field"><input type="checkbox" name="enable_search" {{if .EditUser.EnableSearch}}checked{{end}}><span>Enable Search</span></label>
+        <label class="checkbox-field"><input type="checkbox" name="enable_meta" {{if .EditUser.EnableMeta}}checked{{end}}><span>Enable Metadata</span></label>
         <label class="checkbox-field"><input type="checkbox" name="enable_subtitles" {{if .EditUser.EnableSubtitles}}checked{{end}}><span>Enable Subtitles</span></label>
-        <label class="checkbox-field"><input type="checkbox" name="enable_images" {{if .EditUser.EnableImages}}checked{{end}}><span>Enable Images</span></label>
+        <label class="checkbox-field"><input type="checkbox" name="enable_search" {{if .EditUser.EnableSearch}}checked{{end}}><span>Enable Search</span></label>
+        <label class="checkbox-field"><input type="checkbox" name="show_catalog" {{if .EditUser.ShowCatalog}}checked{{end}}><span>Enable Catalogs</span></label>
       </div>
       <div class="full-span">
-        <p class="hint">Images require the server serving them (FinRelay in Proxied Mode, or Jellyfin in Direct Mode) to be behind an SSL certificate (HTTPS) when accessed from HTTPS clients. If disabled, item detail views can use AIOStreams' metadata provider, while catalog home-screen cards will omit posters.</p>
+        <p class="hint"><strong>Enable Catalogs</strong> shows library rows on Home/Discover in AIOStreams, Nuvio, and Stremio. Keeping <strong>Enable Search</strong> on with Catalogs off registers search-only catalogs (<code>showInHome: false</code>, <code>search</code> required), which AIOStreams still lists in its Catalogs tab for search. Uncheck both <strong>Enable Catalogs</strong> and <strong>Enable Search</strong> to remove all catalogs from the manifest, then refresh the addon in AIOStreams.</p>
+        <p class="hint"><strong>Enable Metadata</strong> controls the <code>meta</code> resource, descriptions, ratings, genres, and images (<code>/proxy/image/*</code>). Images require the server serving them (FinRelay in Proxied Mode, or Jellyfin in Direct Mode) to be behind an SSL certificate (HTTPS) when accessed from HTTPS clients. If disabled, item detail views can rely on AIOStreams' metadata provider, while catalog cards show minimal titles without posters.</p>
         <p class="muted small">Server URL and library access are derived automatically from the configured Jellyfin server and this user's Jellyfin permissions.</p>
       </div>
       <div class="form-actions form-actions-end">
@@ -120,6 +136,13 @@
           <button type="button" class="btn btn-ghost btn-uniform" data-detect-seerr-user="{{.EditUser.ID}}" data-target="#seerr-user-id" data-test-out="#seerr-detect-out">Auto-Detect Seerr User</button>
           <span class="small muted" id="seerr-detect-out"></span>
         </div>
+      </div>
+      <div class="checkbox-row full-span">
+        <label class="checkbox-field">
+          <input type="checkbox" name="seerr_separate_manifest" {{if .EditUser.SeerrSeparateManifest}}checked{{end}}>
+          <span>Separate Seerr Manifest</span>
+        </label>
+        <p class="hint">When enabled, Seerr requests are served exclusively from a dedicated <strong>Manifest Seerr</strong> URL (above) and removed from this user's FinRelay Proxied/Direct manifests. When off, Seerr request streams appear inside the FinRelay manifests.</p>
       </div>
       <div class="form-actions form-actions-end">
         <button type="submit" class="btn btn-primary btn-uniform">Save Seerr Access</button>

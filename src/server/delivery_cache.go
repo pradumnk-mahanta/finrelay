@@ -20,10 +20,10 @@ const (
 )
 
 type cachedTokenEntry struct {
-	user           store.User
-	effectiveMode  store.DeliveryMode
-	viaDirectAlias bool
-	expiresAt      time.Time
+	user          store.User
+	effectiveMode store.DeliveryMode
+	kind          store.ManifestKind
+	expiresAt     time.Time
 }
 
 type cachedServerEntry struct {
@@ -49,10 +49,10 @@ type DeliveryCache struct {
 	catalogSortSet bool
 	catalogSortExp time.Time
 
-	touchMu      sync.Mutex
-	lastTouch    map[string]time.Time
-	touchInFly   map[string]bool
-	touchWG      sync.WaitGroup
+	touchMu    sync.Mutex
+	lastTouch  map[string]time.Time
+	touchInFly map[string]bool
+	touchWG    sync.WaitGroup
 }
 
 // NewDeliveryCache constructs an in-memory Delivery lookup cache with the given TTL.
@@ -74,10 +74,24 @@ func NewDeliveryCache(ttl time.Duration, logger *slog.Logger) *DeliveryCache {
 	}
 }
 
-// ResolveManifestToken resolves a manifest token through the cache, falling back to SQLite.
+// ResolveManifestToken resolves a primary or Direct manifest token through the cache, falling back
+// to SQLite. Seerr-only manifest tokens fail closed with store.ErrNotFound.
 func (c *DeliveryCache) ResolveManifestToken(ctx context.Context, st *store.Store, rawToken string) (*store.User, store.DeliveryMode, bool, error) {
+	u, mode, kind, err := c.ResolveManifestTokenWithKind(ctx, st, rawToken)
+	if err != nil {
+		return nil, "", false, err
+	}
+	if kind == store.ManifestKindSeerr {
+		return nil, "", false, store.ErrNotFound
+	}
+	return u, mode, kind == store.ManifestKindDirect, nil
+}
+
+// ResolveManifestTokenWithKind resolves a Proxied, Direct, or Seerr manifest token through the cache,
+// falling back to SQLite.
+func (c *DeliveryCache) ResolveManifestTokenWithKind(ctx context.Context, st *store.Store, rawToken string) (*store.User, store.DeliveryMode, store.ManifestKind, error) {
 	if c == nil || rawToken == "" {
-		return st.ResolveManifestToken(ctx, rawToken)
+		return st.ResolveManifestTokenWithKind(ctx, rawToken)
 	}
 	hash := crypto.HashToken(rawToken)
 	now := c.now()
@@ -87,12 +101,12 @@ func (c *DeliveryCache) ResolveManifestToken(ctx context.Context, st *store.Stor
 	c.mu.RUnlock()
 	if ok && now.Before(entry.expiresAt) {
 		u := entry.user
-		return &u, entry.effectiveMode, entry.viaDirectAlias, nil
+		return &u, entry.effectiveMode, entry.kind, nil
 	}
 
-	user, mode, viaDirect, err := st.ResolveManifestToken(ctx, rawToken)
+	user, mode, kind, err := st.ResolveManifestTokenWithKind(ctx, rawToken)
 	if err != nil {
-		return nil, "", false, err
+		return nil, "", "", err
 	}
 
 	c.mu.Lock()
@@ -107,15 +121,15 @@ func (c *DeliveryCache) ResolveManifestToken(ctx context.Context, st *store.Stor
 		}
 	}
 	c.tokens[hash] = cachedTokenEntry{
-		user:           *user,
-		effectiveMode:  mode,
-		viaDirectAlias: viaDirect,
-		expiresAt:      now.Add(c.ttl),
+		user:          *user,
+		effectiveMode: mode,
+		kind:          kind,
+		expiresAt:     now.Add(c.ttl),
 	}
 	c.mu.Unlock()
 
 	u := *user
-	return &u, mode, viaDirect, nil
+	return &u, mode, kind, nil
 }
 
 // GetServer returns a cached JellyfinServer or loads it from SQLite.

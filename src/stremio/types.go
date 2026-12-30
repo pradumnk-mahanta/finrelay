@@ -53,8 +53,8 @@ type WatchStatePullEntry struct {
 
 // WatchStatePullSeason groups episode watch states inside a series entry.
 type WatchStatePullSeason struct {
-	Season   int                       `json:"season"`
-	Episodes []WatchStatePullEpisode   `json:"episodes"`
+	Season   int                     `json:"season"`
+	Episodes []WatchStatePullEpisode `json:"episodes"`
 }
 
 // WatchStatePullEpisode represents one episode's watched flag and resume position (ms).
@@ -90,10 +90,11 @@ type WatchStatePushEvent struct {
 
 // CatalogDefinition defines a Stremio catalog row (or search-only entry).
 type CatalogDefinition struct {
-	Type  string         `json:"type"`
-	ID    string         `json:"id"`
-	Name  string         `json:"name"`
-	Extra []CatalogExtra `json:"extra,omitempty"`
+	Type       string         `json:"type"`
+	ID         string         `json:"id"`
+	Name       string         `json:"name"`
+	ShowInHome *bool          `json:"showInHome,omitempty"`
+	Extra      []CatalogExtra `json:"extra,omitempty"`
 }
 
 // CatalogExtra describes supported extra arguments on a catalog endpoint.

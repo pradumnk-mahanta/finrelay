@@ -28,6 +28,15 @@ func (m DeliveryMode) Valid() bool {
 	return m == DeliveryModeProxied || m == DeliveryModeDirect
 }
 
+// ManifestKind identifies which token scope matched an incoming delivery request.
+type ManifestKind string
+
+const (
+	ManifestKindProxied ManifestKind = "proxied"
+	ManifestKindDirect  ManifestKind = "direct"
+	ManifestKindSeerr   ManifestKind = "seerr"
+)
+
 // AuthStatus represents the health of a user's stored Jellyfin access token.
 type AuthStatus string
 
@@ -102,12 +111,16 @@ type User struct {
 	ShowCatalog               bool         `json:"show_catalog"`
 	EnableSearch              bool         `json:"enable_search"`
 	EnableSubtitles           bool         `json:"enable_subtitles"`
+	EnableMeta                bool         `json:"enable_meta"`
 	EnableImages              bool         `json:"enable_images"`
 	AllowedLibraryIDs         []string     `json:"allowed_library_ids"`
 	StreamNamePrefix          string       `json:"stream_name_prefix,omitempty"`
 	Enabled                   bool         `json:"enabled"`
 	SeerrEnabled              bool         `json:"seerr_enabled"`
 	SeerrUserID               *int         `json:"seerr_user_id,omitempty"`
+	SeerrSeparateManifest     bool         `json:"seerr_separate_manifest"`
+	SeerrManifestToken        string       `json:"-"`
+	SeerrManifestTokenHash    string       `json:"-"`
 	LastSeenAt                *time.Time   `json:"last_seen_at,omitempty"`
 	CreatedAt                 time.Time    `json:"created_at"`
 	UpdatedAt                 time.Time    `json:"updated_at"`

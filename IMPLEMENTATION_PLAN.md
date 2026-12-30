@@ -144,6 +144,8 @@ Embedded migrations under `src/store/migrations/` run atomically on startup and 
 - `004_dual_manifest_tokens.sql` — adds nullable uniquely-indexed `users.direct_manifest_token_enc` and `users.direct_manifest_token_hash` (backfilled **once** on legacy upgrades using the `migration_004_direct_tokens_backfilled=1` sentinel in `app_settings`, so explicitly disabled Direct tokens stay disabled across restarts)
 - `005_watch_sync.sql` — creates `user_sync_configs` and `user_sync_state` for per-user Nuvio ↔ Jellyfin polled watch-state sync (see [Section 12.2](#122-database-schema-srcstoremigrations005_watch_syncsql--srcstoresyncgo))
 - `006_seerr.sql` — creates `seerr_servers` and adds `users.seerr_enabled` / `users.seerr_user_id` for per-user Seerr missing-media requests (see [Section 13.5](#135-database-schema-srcstoremigrations006_seerrsql--srcstoreseerrgo))
+- `007_seerr_manifest.sql` — adds `users.seerr_separate_manifest`, `users.seerr_manifest_token_enc`, and `users.seerr_manifest_token_hash` (partial unique index) for optional isolated Seerr request manifests
+- `008_enable_meta.sql` — adds `users.enable_meta` (default `1`) governing `/meta`, catalog metadata fields, and `/proxy/image/*` alongside legacy `users.enable_images`
 
 #### Tables
 1. **`admin_accounts`**
@@ -164,7 +166,7 @@ Embedded migrations under `src/store/migrations/` run atomically on startup and 
    - `auth_status` (`active` | `expired` | `error`)
    - `manifest_token_enc`, `manifest_token_hash` (UNIQUE — strictly bound to **Proxied Mode**)
    - `direct_manifest_token_enc`, `direct_manifest_token_hash` (nullable UNIQUE partial index `WHERE IS NOT NULL` — strictly bound to **Direct Mode**; null when disabled)
-   - `show_catalog`, `enable_search`, `enable_subtitles`, `enable_images` (`0|1`, all default `1`)
+   - `show_catalog`, `enable_search`, `enable_subtitles`, `enable_meta`, `enable_images` (`0|1`, all default `1`; UI writes `enable_meta` and syncs `enable_images = enable_meta`, while JSON API keeps optional `enable_images` override)
    - `stream_name_prefix` (optional; defaults to `"FinRelay"`)
    - `enabled` (`0|1` — disabling fails closed on **both** tokens and stops active playback)
    - `last_seen_at`, `created_at`, `updated_at`
@@ -201,18 +203,19 @@ Token-scoped routes resolve credentials through `DeliveryCache` (`30s` TTL for m
    - `logo`: `{deliveryBase}/logo.png` when served over `https://`; falls back to `https://raw.githubusercontent.com/pradumnk-mahanta/finrelay/main/src/web/static/logo.png` on plain HTTP setups
    - `types`: `["movie", "series"]`
    - `idPrefixes`: `["jf:", "tt", "tmdb:", "tvdb:"]`
-   - `resources`: `["catalog", "meta", "stream"]` (+ `"subtitles"` if `enable_subtitles`, plus `watch_state` object resource for `movie`/`series`)
+   - `resources`: `["catalog", "meta", "stream"]` (`"catalog"` only if `show_catalog || enable_search`, `"meta"` only if `enable_meta`, plus `"subtitles"` if `enable_subtitles`, plus `watch_state` object resource for `movie`/`series`)
    - `watchState`: `{ "version": 2, "push": { "events": ["start", "pause", "stop", "played", "unplayed"] } }`
-   - `catalogs`: one catalog per accessible Jellyfin `movies`/`tvshows` library view (`id: "finrelay-lib-<viewId>"`, `name: "<viewName>"`, falling back to `finrelay-movies` / `finrelay-series`). Marks `search` `isRequired: true` when `show_catalog` is false and `enable_search` is true.
+   - `catalogs`: one catalog per accessible Jellyfin `movies`/`tvshows` library view (`id: "finrelay-lib-<viewId>"`, `name: "<viewName>"`, falling back to `finrelay-movies` / `finrelay-series`). Marks `search` `isRequired: true` and `showInHome: false` when `show_catalog` is false and `enable_search` is true (omits `catalog` resource and emits `catalogs: []` when both are false).
 
 2. **`GET /{token}/catalog/{type}/{id}.json` & `GET /{token}/catalog/{type}/{id}/{extra}.json`**
    - Reads raw final path segment from `r.URL.EscapedPath()` before `url.ParseQuery` so encoded `&` / `+` in search terms survive intact.
    - Queries `GetItems` scoped strictly to the user's Jellyfin permissions (`StartIndex=skip`, `Limit=100`, optional `ParentIDs` for library catalogs).
    - Emits `preferredStremioID`: validated via `resolver.ParseID` (`imdb` `tt...` → `tmdb:<id>` → `tvdb:<id>` → fallback `jf:<itemId>`).
    - Orders non-search catalogs according to Global Settings **Catalog Sort** (`DateCreated DESC` default, `SortName ASC`, or `PremiereDate DESC`); keeps search queries sorted alphabetically.
-   - Omits `poster`, `logo`, and `background` when `enable_images` is false.
+   - Strips `description`, `genres`, `releaseInfo`, `imdbRating`, and artwork when `enable_meta` is false (keeping minimal `id`, `type`, `name`, `posterShape`). Omits `poster`, `logo`, and `background` when `enable_images` is false.
 
 3. **`GET /{token}/meta/{type}/{id}.json`**
+   - Returns `404` (`{"meta":null}`) immediately when `enable_meta` is false (zero Jellyfin calls).
    - Resolves `jf:`, `tt`, `tmdb:`, or `tvdb:` via `src/resolver`.
    - Populates runtime, release info, rating, genres, cast (up to 12), directors, writers, and artwork (when `enable_images` is true).
    - For `series`, populates `videos` with `<metaID>:<season>:<episode>` (or `jf:<episodeId>` if `metaID` is `jf:`) and episode thumbnails (when `enable_images` is true).
@@ -241,7 +244,7 @@ Token-scoped routes resolve credentials through `DeliveryCache` (`30s` TTL for m
 All upstream HTTP clients (`jellyfin.Client` and `proxy.Service`) enforce `jellyfin.SameOriginRedirectPolicy(5)` (blocking cross-host redirects and `https → http` downgrades), pool `64 KiB` streaming buffers via `sync.Pool`, and drain up to `4 KiB` of non-2xx upstream bodies to preserve HTTP keep-alive connections:
 1. **`GET|HEAD /{token}/proxy/stream/{itemId}/{mediaSourceId}`** — `withProxiedUser` only (`404` on Direct tokens); validates IDs (`[a-zA-Z0-9_-]`, ≤ 128 chars), forwards `Range`/`If-Range`/`If-Modified-Since`/`If-None-Match`, streams via pooled `64 KiB` `io.CopyBuffer` with request context cancellation, reports bytes to `playback.Tracker` (GET `200`/`206` only).
 2. **`GET|HEAD /{token}/proxy/subtitles/{itemId}/{mediaSourceId}/{streamIndex}.{ext}`** — `withProxiedUser` only; allowlists `srt`/`vtt` and `streamIndex` `0–9999`, strips `Content-Disposition`, streams via pooled `64 KiB` buffer.
-3. **`GET|HEAD /{token}/proxy/image/{itemId}/{imageType}`** — `withProxiedUser` only; returns `404` when `!user.EnableImages`; allowlists `Primary`/`Backdrop`/`Logo`/`Thumb`/`Banner` and safe query params (`maxWidth`, `maxHeight`, `quality`, `tag`); **strips `Content-Disposition`**; defaults `Cache-Control: public, max-age=86400`.
+3. **`GET|HEAD /{token}/proxy/image/{itemId}/{imageType}`** — `withProxiedUser` only; returns `404` when `!user.EnableMeta || !user.EnableImages`; allowlists `Primary`/`Backdrop`/`Logo`/`Thumb`/`Banner` and safe query params (`maxWidth`, `maxHeight`, `quality`, `tag`); **strips `Content-Disposition`**; defaults `Cache-Control: public, max-age=86400`.
 4. **`GET /health`** — returns `{ "status": "ok"|"degraded", "version": "...", "db": "ok"|"error" }` (`503` if DB ping fails).
 5. **`GET|HEAD /logo.png`** — serves the embedded 256×256 PNG brand icon (`Content-Type: image/png`, `Cache-Control: public, max-age=86400`).
 
@@ -274,7 +277,7 @@ Isolated entirely on `FINRELAY_ADMIN_PORT` (`7001`), protected by `argon2id` pas
 2. **Overview (`overview.html`)** — DB health, version, Delivery port, server/user counts, and live auto-polling (`/api/sessions` every 5s) active playback sessions table (User, Title, Mode, Progress, Elapsed, Status: `Streaming`, `Playing`, `Paused`, `Grace Window`).
 3. **Jellyfin Servers (`servers.html`)** — add/edit/delete servers with **Server Name**, **Server URL** (HTTP/HTTPS, validated via `store.NormalizeBaseURL`), default flag, and live **Test Connection** (`/System/Info/Public`).
 4. **Users & Manifests (`users.html`, `user_edit.html`)**:
-   - **Add User:** server selector (`Name (URL)`), Display Name, Jellyfin Username/Password (discarded immediately; auth uses `store.DeviceIDForUser(userID)`), optional Stream Name Prefix, and feature toggles (`Show Discover/Home Catalogs`, `Enable Search`, `Enable Subtitles`, `Enable Images`) with SSL/HTTPS note.
+   - **Add User:** server selector (`Name (URL)`), Display Name, Jellyfin Username/Password (discarded immediately; auth uses `store.DeviceIDForUser(userID)`), optional Stream Name Prefix, and feature toggles (`Enable Metadata`, `Enable Subtitles`, `Enable Search`, `Enable Catalogs`) with SSL/HTTPS note.
    - **User Cards (`users.html`):** display **Manifest Proxied** and (when enabled) **Manifest Direct** with Copy buttons, status badges (`Re-auth Required`, `Auth Error`, `Disabled`), and action buttons (`Configure & Test`, `Rotate Token`, `Delete`).
    - **Configure & Test (`user_edit.html`):** **Manifests** card (`Manifest Proxied` Copy + Rotate; `Manifest Direct` Copy + Rotate + **Disable Direct Token**, or **Generate Direct Token** when disabled), **Catalog & Feature Settings** card (top-right `Enabled` pill toggle, Display Name, Stream Name Prefix, feature checkboxes + SSL note), **Built-In Stream & Subtitle Lookup Tester** (always previews Proxied output with host port rewritten to Delivery port), and **Re-authenticate Jellyfin** card.
 5. **Global Settings (`settings.html`)** — **Delivery URL**, **Log Level** (live update), **Catalog Sort** (`Recently Added` / `Title (A-Z)` / `Release Date`), **Playback Heartbeat Interval**, **Playback Stop Grace Period**, and **Change Admin Password** card (verifies current password, enforces ≥ 8 chars, revokes all other sessions via `DeleteAdminSessionsByAdminID`, rotates cookie + CSRF token).
@@ -328,7 +331,9 @@ finrelay/
 │   │   │   ├── 003_single_server_url.sql
 │   │   │   ├── 004_dual_manifest_tokens.sql
 │   │   │   ├── 005_watch_sync.sql
-│   │   │   └── 006_seerr.sql
+│   │   │   ├── 006_seerr.sql
+│   │   │   ├── 007_seerr_manifest.sql
+│   │   │   └── 008_enable_meta.sql
 │   │   ├── models.go                       # Structs, DeliveryMode/AuthStatus/CatalogSort enums, NormalizeBaseURL, LogValue redaction
 │   │   ├── admin.go                        # Atomic CreateFirstAdminAccount, accounts, sessions, DeleteAdminSessionsByAdminID
 │   │   ├── servers.go                      # Jellyfin server CRUD (single URL + partial unique default index)
@@ -482,7 +487,7 @@ Every deliberate deviation made between the original blueprint and the finished 
 | 3 | **URL Overrides, Default Host & Trusted Proxies** | Per-user URL overrides + unconditionally honoring `X-Forwarded-*` | Removed per-user URL overrides; renamed setting to **`Delivery URL`** (Dashboard defaults to `http://<os.Hostname()>:<deliveryPort>`, `hostname: finrelay` in Compose). Added opt-in **`FINRELAY_TRUSTED_PROXIES`** CIDR allowlist (empty = fail closed) gating `X-Forwarded-Proto`/`Host`, `Secure` cookies, and right-to-left `X-Forwarded-For` rate limiting. | Centralizes config, provides container-addressable defaults, and blocks reflected host injection & IP spoofing when exposed directly. | **Complete** |
 | 4 | **Library Selection & Catalog Sort** | Per-user `allowed_library_ids` checkboxes + hardcoded `SortName ASC` | Removed library checkboxes and `/api/users/{id}/libraries`; library visibility follows Jellyfin permissions directly, with each accessible `movies`/`tvshows` view exposed as its own catalog (`finrelay-lib-<viewId>`). Added Global Setting **`Catalog Sort`** defaulting to **`DateCreated DESC`** (Recently Added), with `Title (A–Z)` and `Release Date` options (search remains alphabetical). | Prevents duplicate drifting permission configs and gives Stremio home rows the expected Recently Added order by default. | **Complete** |
 | 5 | **Provider ID Lookup & Hot-Path Caching** | Direct `AnyProviderIdEquals` query + per-request SQLite lookups | Backed external IDs with a per-user paginated `Fields=ProviderIds` index (`5m` TTL, `3×` stale-while-revalidate = `15m`, `30s` miss-refresh grace, singleflight coalescing, and `userGen` invalidation). Added `DeliveryCache` (`30s` TTL for tokens/servers/settings + async debounced `last_seen_at` writes). | Stock Jellyfin (`12.4.0`) ignores `AnyProviderIdEquals`; singleflight + SWR eliminates thundering-herd library scans and `DeliveryCache` removes SQLite contention under poster/Range bursts. | **Complete** |
-| 6 | **Image Toggle & SSL Handling** | Always emit image URLs | Added per-user `enable_images` (migration `002`, default `true`). When off, catalog/meta/episode image URLs are omitted and `/proxy/image/*` returns `404`. Added UI SSL hints and documented AIOStreams `JELLYFIN_IMAGE_DELIVERY=relay`. | Prevents mixed-content errors when HTTPS web UIs cannot fetch plain HTTP image hosts. | **Complete** |
+| 6 | **Metadata & Image Toggle & SSL Handling** | Always emit meta & image URLs | Added per-user `enable_images` (migration `002`, default `true`) and **Enable Metadata** `enable_meta` (migration `008`, default `true`). When `enable_meta` is off, `meta` is omitted from `manifest.json`, `/meta` and `/proxy/image/*` return `404`, and catalog previews strip descriptions/genres/release info/ratings/images. UI syncs `enable_images = enable_meta`, while JSON API keeps optional `enable_images` override. Added UI SSL hints and documented AIOStreams `JELLYFIN_IMAGE_DELIVERY=relay`. | Lets users rely on external metadata providers (e.g., AIOStreams/Cinemeta) and prevents mixed-content errors when HTTPS web UIs cannot fetch plain HTTP image hosts. | **Complete** |
 | 7 | **Branding & Logo** | Plain manifest name, no logo endpoint | Manifest name is `FinRelay · <ServerName>` (` (Direct)` on Direct alias); Jellyfin `Client`/`Device` are `"FinRelay"`; embedded 256×256 PNG served at `GET|HEAD /logo.png` & `/static/logo.png`. `manifest.logo` uses `{deliveryBase}/logo.png` on HTTPS and falls back to `raw.githubusercontent.com/.../logo.png` on plain HTTP. | Clean identity inside AIOStreams/Stremio and works in HTTPS web UIs even on HTTP Docker networks. | **Complete** |
 | 8 | **AIOStreams Stream & Media Parsing** | Basic `MediaSource` extraction + `PlaybackInfo` on `/subtitles` | Added `behaviorHints.duration` and `behaviorHints.folderName` (`<stem>.<missingProbedTags>`, `DDP`, `DTS-HD.MA`/`DTS-X`), `BitDepth`, audio-only flag emojis, `SetEscapeHTML(false)`, MKV embedded cover-art filtering, `IsDefault` audio track preference, validated `preferredStremioID`, and `GetItem`-first on `/subtitles`. | Produces accurate AIOStreams `StreamParser` metadata without allocating unused `PlaySessionId`s or tripping over cover-art/commentary tracks. | **Complete** |
 | 9 | **Subtitle Codecs** | `srt`, `subrip`, `vtt`, `webvtt`, `ass`, `ssa`, `sub` | Keeps text formats `srt`, `subrip`, `vtt`, `webvtt`, `ass`, `ssa`, `mov_text` (Jellyfin converts embedded text tracks to `.srt` on demand); drops `.sub` (bitmap VobSub risk) and explicit bitmap codecs (`pgssub`, `dvdsub`, `dvbsub`). | Preserves real-world anime (`ass`/`ssa`) and MP4 (`mov_text`) subtitles while avoiding broken bitmap tracks. | **Complete** |
@@ -666,23 +671,26 @@ Because players send `HEAD`, small initial probes, and multiple `Range` requests
 2. **Per-user columns on `users`** (additive):
    - `seerr_enabled` (`0|1`, default `0` — opt-in per user so admins explicitly grant request capability)
    - `seerr_user_id` (nullable integer — auto-discovered via `/api/v1/user/jellyfin/{jellyfinUserId}` with manual override option)
+   - `seerr_separate_manifest` (`0|1`, default `0` — added by `007_seerr_manifest.sql`; when enabled, isolates Seerr into a dedicated stream-only manifest and removes Seerr streams from Proxied/Direct FinRelay manifests)
+   - `seerr_manifest_token_enc`, `seerr_manifest_token_hash` (nullable unique partial index — added by `007_seerr_manifest.sql`; auto-generated on enable, independently rotatable via `POST /api/users/{id}/seerr-token`, strictly scoped to `manifest.json`, `stream`, and `/seerr/*` routes, failing closed with `404` when disabled or used on non-Seerr routes)
 - All encrypted keys are omitted from JSON (`json:"-"`) and `LogValue()`.
 
 ### 13.6 Package Layout Additions
 - **`src/seerr/`**:
   - `client.go` — stdlib `net/http` client with `SameOriginRedirectPolicy(5)`, `X-Api-Key` + `X-Api-User` injection, `GetStatus`, `GetUserByJellyfinID`, `GetMovie`, `GetTV`, `Search`, `CreateRequest` (`409` → idempotent already-requested), typed errors (`ErrUnauthorized`, `ErrConflict`, `ErrForbidden` for quota/permission denials)
   - `tmdb.go` — IMDb/TVDb → TMDb resolver (`tmdb:` passthrough → optional TMDb `/3/find` → verified Cinemeta+Seerr fallback) with TTL + negative cache and singleflight
-  - `service.go` — availability check, per-user rate limiter, per-item in-flight dedupe/cooldown, stream entry builder, and embedded status MP4 clips (`embed` `assets/{requested,already_requested,failed}.mp4` + `http.ServeContent` for clean `HEAD`/`Range`/`206`)
+  - `service.go` — availability check, per-user rate limiter, per-item in-flight dedupe/cooldown, stream entry builder (`BuildMissingStreamWithToken`), and embedded status MP4 clips (`embed` `assets/{requested,already_requested,failed}.mp4` + `http.ServeContent` for clean `HEAD`/`Range`/`206`)
   - `client_test.go`, `service_test.go` — full `httptest` mock tests
-- **`src/stremio/handlers.go`**: Optional `Seerr *seerr.Service` hook invoked **only** on `resolver.ErrNotFound` inside `ServeStream` (zero overhead for existing library hits and zero requests during `/stream` browsing).
+- **`src/stremio/handlers.go`**: Optional `Seerr *seerr.Service` hook invoked **only** on `resolver.ErrNotFound` inside `ServeStream` (when `!user.SeerrSeparateManifest`) and `ServeSeerrStream` (for dedicated Seerr manifests, returning empty `streams` for items already present in Jellyfin), plus `BuildSeerrManifest` / `ServeSeerrManifest`.
 - **`src/server/delivery.go`**:
   - `GET|HEAD /{token}/seerr/request/{type}/{tmdbId}.mp4` & `/{season}.mp4` (`mp4_action`)
   - `GET|POST /{token}/seerr/confirm/{type}/{tmdbId}` & `/{season}` (`external_url` mode, CSRF-protected `POST` button)
+  - Enforced via `ResolveManifestTokenWithKind` + `withSeerrActionUser` (when `seerr_separate_manifest` is enabled, only the Seerr token can access `/seerr/*`, and Seerr tokens get `404` on `/catalog`, `/meta`, `/subtitles`, `/watch_state`, and `/proxy/*`).
   - Masked in `redactDeliveryPath` (token segment redacted, safe numeric params only).
-- **`src/server/admin.go`, `admin_api.go`, `admin_ui.go` + `src/web/templates/`**:
+- **`src/server/admin.go`, `admin_api.go`, `admin_api_extensions.go`, `admin_ui.go` + `src/web/templates/`**:
   - Seerr server config section on **Settings** (or dedicated **Seerr** card under **Servers**): URL, API Key, optional TMDb API Key, **Test Connection**, Action Mode (`MP4 Action` / `External Confirm Page`), TV Request Scope (`Current Season` / `All Seasons`), Default 4K toggle, Show Existing Status toggle, Rate Limit/hr.
-  - Per-user **Seerr Requests** card/toggle on **`user_edit.html`**: `Allow Seerr Requests` toggle, **Auto-Detect Seerr User** button (calls `/api/v1/user/jellyfin/{jellyfinUserId}`), optional manual `Seerr User ID` override, and live connection/mapping status badge.
-  - Admin REST routes (strictly on `:7001`): `GET|PUT|DELETE /api/servers/{id}/seerr`, `POST /api/servers/{id}/seerr/test`, `POST /api/users/{id}/seerr/detect-user`.
+  - Per-user **Seerr Media Requests** card/toggle on **`user_edit.html`**: `Allow Requests` toggle, **Auto-Detect Seerr User** button (calls `/api/v1/user/jellyfin/{jellyfinUserId}`), optional manual `Seerr User ID` override, **Separate Seerr Manifest** toggle, and copyable/rotatable **Manifest Seerr** URL (also shown on `users.html` when active).
+  - Admin REST routes (strictly on `:7001`): `GET|PUT|DELETE /api/servers/{id}/seerr`, `POST /api/servers/{id}/seerr/test`, `POST /api/users/{id}/seerr/detect-user`, `PUT /api/users/{id}/seerr`, `POST /api/users/{id}/seerr-token`.
 
 ### 13.7 Test Plan (`httptest` mocks, zero external deps)
 - **`src/store/store_test.go`:** Migration `006`, encrypted `api_key_enc`/`tmdb_api_key_enc` round-trip, cascade delete on server removal, JSON/log redaction.
