@@ -33,6 +33,7 @@ type CreateUserInput struct {
 	ShowCatalog               bool
 	EnableSearch              bool
 	EnableSubtitles           bool
+	EnableMeta                *bool
 	EnableImages              bool
 	AllowedLibraryIDs         []string
 	StreamNamePrefix          string
@@ -48,6 +49,7 @@ type UpdateUserInput struct {
 	ShowCatalog               bool
 	EnableSearch              bool
 	EnableSubtitles           bool
+	EnableMeta                *bool
 	EnableImages              bool
 	AllowedLibraryIDs         []string
 	StreamNamePrefix          string
@@ -61,9 +63,10 @@ const userSelectColumns = `
 	direct_manifest_token_enc, direct_manifest_token_hash,
 	delivery_mode,
 	delivery_base_url_override, direct_jellyfin_url_override,
-	show_catalog, enable_search, enable_subtitles, enable_images,
+	show_catalog, enable_search, enable_subtitles, enable_meta, enable_images,
 	allowed_library_ids, stream_name_prefix, enabled,
-	seerr_enabled, seerr_user_id,
+	seerr_enabled, seerr_user_id, seerr_separate_manifest,
+	seerr_manifest_token_enc, seerr_manifest_token_hash,
 	last_seen_at, created_at, updated_at
 `
 
@@ -143,6 +146,11 @@ func (s *Store) CreateUser(ctx context.Context, in CreateUserInput) (*User, erro
 		return nil, fmt.Errorf("encrypt direct manifest token: %w", err)
 	}
 
+	enableMeta := true
+	if in.EnableMeta != nil {
+		enableMeta = *in.EnableMeta
+	}
+
 	now := time.Now().UTC()
 	nowStr := formatTime(now)
 
@@ -154,17 +162,17 @@ func (s *Store) CreateUser(ctx context.Context, in CreateUserInput) (*User, erro
 			direct_manifest_token_enc, direct_manifest_token_hash,
 			delivery_mode,
 			delivery_base_url_override, direct_jellyfin_url_override,
-			show_catalog, enable_search, enable_subtitles, enable_images,
+			show_catalog, enable_search, enable_subtitles, enable_meta, enable_images,
 			allowed_library_ids, stream_name_prefix, enabled,
 			created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, in.ServerID, displayName, strings.TrimSpace(in.JellyfinUsername), strings.TrimSpace(in.JellyfinUserID),
 		jfTokenEnc, deviceID, string(AuthStatusActive),
 		manifestTokenEnc, manifestTokenHash,
 		directManifestTokenEnc, directManifestTokenHash,
 		string(in.DeliveryMode),
 		nullString(deliveryOverride), nullString(directOverride),
-		boolToInt(in.ShowCatalog), boolToInt(in.EnableSearch), boolToInt(in.EnableSubtitles), boolToInt(in.EnableImages),
+		boolToInt(in.ShowCatalog), boolToInt(in.EnableSearch), boolToInt(in.EnableSubtitles), boolToInt(enableMeta), boolToInt(in.EnableImages),
 		string(libsJSON), nullString(in.StreamNamePrefix), boolToInt(in.Enabled),
 		nowStr, nowStr,
 	); err != nil {
@@ -196,6 +204,7 @@ func (s *Store) CreateUser(ctx context.Context, in CreateUserInput) (*User, erro
 		ShowCatalog:               in.ShowCatalog,
 		EnableSearch:              in.EnableSearch,
 		EnableSubtitles:           in.EnableSubtitles,
+		EnableMeta:                enableMeta,
 		EnableImages:              in.EnableImages,
 		AllowedLibraryIDs:         append([]string{}, libs...),
 		StreamNamePrefix:          strings.TrimSpace(in.StreamNamePrefix),
@@ -219,12 +228,27 @@ func (s *Store) GetUserByManifestToken(ctx context.Context, rawToken string) (*U
 	return u, err
 }
 
-// ResolveManifestToken resolves an enabled user by raw manifest token and returns the
+// ResolveManifestToken resolves an enabled user by raw primary or direct manifest token and returns the
 // delivery mode strictly bound to that token. viaDirectAlias is true only when matched
 // against the optional secondary direct_manifest_token (never the primary token).
+// Seerr-only manifest tokens fail closed with ErrNotFound here; use ResolveManifestTokenWithKind on
+// routes that explicitly accept Seerr manifests.
 func (s *Store) ResolveManifestToken(ctx context.Context, rawToken string) (*User, DeliveryMode, bool, error) {
-	if rawToken == "" {
+	u, mode, kind, err := s.ResolveManifestTokenWithKind(ctx, rawToken)
+	if err != nil {
+		return nil, "", false, err
+	}
+	if kind == ManifestKindSeerr {
 		return nil, "", false, ErrNotFound
+	}
+	return u, mode, kind == ManifestKindDirect, nil
+}
+
+// ResolveManifestTokenWithKind resolves an enabled user by raw primary (Proxied), secondary (Direct),
+// or dedicated Seerr manifest token, returning its strictly bound delivery mode and token kind.
+func (s *Store) ResolveManifestTokenWithKind(ctx context.Context, rawToken string) (*User, DeliveryMode, ManifestKind, error) {
+	if rawToken == "" {
+		return nil, "", "", ErrNotFound
 	}
 	hash := crypto.HashToken(rawToken)
 	u, err := s.scanAndDecryptUser(s.db.QueryRowContext(ctx,
@@ -232,25 +256,39 @@ func (s *Store) ResolveManifestToken(ctx context.Context, rawToken string) (*Use
 	))
 	if err == nil {
 		if !crypto.ConstantTimeEqualHash(u.ManifestTokenHash, hash) {
-			return nil, "", false, ErrNotFound
+			return nil, "", "", ErrNotFound
 		}
 		// Primary manifest token is strictly bound to Proxied mode.
-		return u, DeliveryModeProxied, false, nil
+		return u, DeliveryModeProxied, ManifestKindProxied, nil
 	}
 	if !errors.Is(err, ErrNotFound) {
-		return nil, "", false, err
+		return nil, "", "", err
 	}
 
 	u, err = s.scanAndDecryptUser(s.db.QueryRowContext(ctx,
 		`SELECT `+userSelectColumns+` FROM users WHERE direct_manifest_token_hash = ? AND enabled = 1`, hash,
 	))
+	if err == nil {
+		if !crypto.ConstantTimeEqualHash(u.DirectManifestTokenHash, hash) {
+			return nil, "", "", ErrNotFound
+		}
+		return u, DeliveryModeDirect, ManifestKindDirect, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return nil, "", "", err
+	}
+
+	u, err = s.scanAndDecryptUser(s.db.QueryRowContext(ctx,
+		`SELECT `+userSelectColumns+` FROM users
+		 WHERE seerr_manifest_token_hash = ? AND enabled = 1 AND seerr_enabled = 1 AND seerr_separate_manifest = 1`, hash,
+	))
 	if err != nil {
-		return nil, "", false, err
+		return nil, "", "", err
 	}
-	if !crypto.ConstantTimeEqualHash(u.DirectManifestTokenHash, hash) {
-		return nil, "", false, ErrNotFound
+	if !crypto.ConstantTimeEqualHash(u.SeerrManifestTokenHash, hash) {
+		return nil, "", "", ErrNotFound
 	}
-	return u, DeliveryModeDirect, true, nil
+	return u, DeliveryModeProxied, ManifestKindSeerr, nil
 }
 
 // ListUsers returns all users ordered by creation time.
@@ -306,17 +344,28 @@ func (s *Store) UpdateUser(ctx context.Context, id string, in UpdateUserInput) (
 		return nil, fmt.Errorf("marshal allowed_library_ids: %w", err)
 	}
 
+	var enableMeta int
+	if in.EnableMeta != nil {
+		enableMeta = boolToInt(*in.EnableMeta)
+	} else {
+		if err := s.db.QueryRowContext(ctx, `SELECT enable_meta FROM users WHERE id = ?`, id).Scan(&enableMeta); errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		} else if err != nil {
+			return nil, fmt.Errorf("read current enable_meta: %w", err)
+		}
+	}
+
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE users SET
 			display_name = ?, delivery_mode = ?,
 			delivery_base_url_override = ?, direct_jellyfin_url_override = ?,
-			show_catalog = ?, enable_search = ?, enable_subtitles = ?, enable_images = ?,
+			show_catalog = ?, enable_search = ?, enable_subtitles = ?, enable_meta = ?, enable_images = ?,
 			allowed_library_ids = ?, stream_name_prefix = ?, enabled = ?,
 			updated_at = ?
 		 WHERE id = ?`,
 		displayName, string(in.DeliveryMode),
 		nullString(deliveryOverride), nullString(directOverride),
-		boolToInt(in.ShowCatalog), boolToInt(in.EnableSearch), boolToInt(in.EnableSubtitles), boolToInt(in.EnableImages),
+		boolToInt(in.ShowCatalog), boolToInt(in.EnableSearch), boolToInt(in.EnableSubtitles), enableMeta, boolToInt(in.EnableImages),
 		string(libsJSON), nullString(in.StreamNamePrefix), boolToInt(in.Enabled),
 		formatTime(time.Now().UTC()), id,
 	)
@@ -542,9 +591,10 @@ func (s *Store) scanAndDecryptUser(row rowScanner) (*User, error) {
 	var u User
 	var jfTokenEnc, manifestTokenEnc string
 	var directTokenEnc, directTokenHash sql.NullString
+	var seerrTokenEnc, seerrTokenHash sql.NullString
 	var authStatus, deliveryMode, libsJSON string
 	var deliveryOverride, directOverride, streamPrefix, lastSeenStr sql.NullString
-	var showCatalog, enableSearch, enableSubtitles, enableImages, enabled, seerrEnabled int
+	var showCatalog, enableSearch, enableSubtitles, enableMeta, enableImages, enabled, seerrEnabled, seerrSeparateManifest int
 	var seerrUserID sql.NullInt64
 	var createdStr, updatedStr string
 
@@ -555,9 +605,10 @@ func (s *Store) scanAndDecryptUser(row rowScanner) (*User, error) {
 		&directTokenEnc, &directTokenHash,
 		&deliveryMode,
 		&deliveryOverride, &directOverride,
-		&showCatalog, &enableSearch, &enableSubtitles, &enableImages,
+		&showCatalog, &enableSearch, &enableSubtitles, &enableMeta, &enableImages,
 		&libsJSON, &streamPrefix, &enabled,
-		&seerrEnabled, &seerrUserID,
+		&seerrEnabled, &seerrUserID, &seerrSeparateManifest,
+		&seerrTokenEnc, &seerrTokenHash,
 		&lastSeenStr, &createdStr, &updatedStr,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -574,10 +625,12 @@ func (s *Store) scanAndDecryptUser(row rowScanner) (*User, error) {
 	u.ShowCatalog = showCatalog == 1
 	u.EnableSearch = enableSearch == 1
 	u.EnableSubtitles = enableSubtitles == 1
+	u.EnableMeta = enableMeta == 1
 	u.EnableImages = enableImages == 1
 	u.StreamNamePrefix = streamPrefix.String
 	u.Enabled = enabled == 1
 	u.SeerrEnabled = seerrEnabled == 1
+	u.SeerrSeparateManifest = seerrSeparateManifest == 1
 	if seerrUserID.Valid && seerrUserID.Int64 > 0 {
 		uid := int(seerrUserID.Int64)
 		u.SeerrUserID = &uid
@@ -604,6 +657,13 @@ func (s *Store) scanAndDecryptUser(row rowScanner) (*User, error) {
 			return nil, fmt.Errorf("decrypt direct manifest token for user %s: %w", u.ID, err)
 		}
 		u.DirectManifestTokenHash = directTokenHash.String
+	}
+	if seerrTokenEnc.Valid && seerrTokenEnc.String != "" && seerrTokenHash.Valid && seerrTokenHash.String != "" {
+		u.SeerrManifestToken, err = s.cipher.Decrypt(seerrTokenEnc.String)
+		if err != nil {
+			return nil, fmt.Errorf("decrypt seerr manifest token for user %s: %w", u.ID, err)
+		}
+		u.SeerrManifestTokenHash = seerrTokenHash.String
 	}
 
 	if lastSeenStr.Valid && lastSeenStr.String != "" {

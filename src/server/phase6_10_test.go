@@ -580,3 +580,263 @@ func TestAdminNuvioInvalidAPIKeySurfacesSpecificError(t *testing.T) {
 		t.Fatalf("form sync: want redirect with err=sync_api_key_invalid, got %d %q", formRec.Code, formRec.Header().Get("Location"))
 	}
 }
+
+func TestSeparateSeerrManifestIsolationAndAdminAPI(t *testing.T) {
+	var requestedUsers []string
+	var mu sync.Mutex
+
+	jfMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/Items") {
+			_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{
+				Items: []jellyfin.Item{
+					{ID: "jf-existing", Name: "Present Movie", Type: "Movie", ProviderIDs: map[string]string{"Imdb": "tt1111111"}},
+				},
+				TotalRecordCount: 1,
+			})
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/PlaybackInfo") {
+			_ = json.NewEncoder(w).Encode(jellyfin.PlaybackInfo{
+				PlaySessionID: "ps-1",
+				MediaSources:  []jellyfin.MediaSource{{ID: "ms-1", Name: "Present.Movie.1080p.mkv", Container: "mkv", Size: 1024}},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer jfMock.Close()
+
+	seerrMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/search":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []seerr.SearchResult{{ID: 777, MediaType: "movie", Title: "Missing Movie"}},
+			})
+		case r.URL.Path == "/api/v1/movie/777":
+			_ = json.NewEncoder(w).Encode(seerr.MediaDetail{
+				ID:          777,
+				Title:       "Missing Movie",
+				ExternalIDs: &seerr.ExternalIDs{IMDbID: "tt9999999"},
+				MediaInfo:   &seerr.MediaInfo{Status: seerr.MediaStatusUnknown},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/request":
+			mu.Lock()
+			requestedUsers = append(requestedUsers, r.Header.Get("X-Api-User"))
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(seerr.RequestResponse{ID: 1, Status: seerr.MediaStatusPending})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer seerrMock.Close()
+
+	cipher, _ := crypto.LoadOrCreateMasterKey("", filepath.Join(t.TempDir(), "master.key"))
+	st, _ := store.Open(context.Background(), filepath.Join(t.TempDir(), "finrelay.db"), cipher)
+	defer st.Close()
+
+	hash, _ := crypto.HashPassword("adminpass123")
+	_, _ = st.CreateFirstAdminAccount(context.Background(), "admin", hash)
+	srv, _ := st.CreateServer(context.Background(), store.ServerInput{Name: "Home", URL: jfMock.URL, IsDefault: true})
+	user, _ := st.CreateUser(context.Background(), store.CreateUserInput{
+		ServerID: srv.ID, DisplayName: "Alice", JellyfinUsername: "alice",
+		JellyfinUserID: "jf-a", JellyfinAccessToken: "tok-a", Enabled: true,
+	})
+	_, _ = st.UpsertSeerrServer(context.Background(), store.SeerrServerInput{
+		JellyfinServerID: srv.ID, Name: "Jellyseerr", URL: seerrMock.URL, APIKey: "sk",
+		Enabled: true, ActionMode: store.SeerrActionModeMP4, TVRequestScope: store.SeerrTVScopeSeason,
+		ShowExistingStatus: true, RateLimitPerHour: 10,
+	})
+
+	jfClient := jellyfin.NewClient("0.1.0", jfMock.Client())
+	res := resolver.New(jfClient, resolver.DefaultCacheTTL)
+	cache := NewDeliveryCache(DefaultDeliveryCacheTTL, nil)
+	seerrClient := seerr.NewClient(seerrMock.Client())
+	seerrSvc := seerr.NewService(st, seerrClient, seerr.NewTMDBResolver(seerrClient, nil, "", ""), nil)
+
+	deliveryMux := NewDeliveryMuxWithDeps(DeliveryDeps{
+		Store: st, Jellyfin: jfClient, Resolver: res, Seerr: seerrSvc, Cache: cache, Version: "0.1.0",
+	})
+	adminMux, err := NewAdminMux(AdminDeps{
+		Config: &config.Config{DeliveryPort: 7000, AdminPort: 7001},
+		Store:  st, Jellyfin: jfClient, Resolver: res, DeliveryCache: cache, SeerrClient: seerrClient, SeerrService: seerrSvc, Version: "0.1.0",
+	})
+	if err != nil {
+		t.Fatalf("NewAdminMux: %v", err)
+	}
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"admin","password":"adminpass123"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginRec := httptest.NewRecorder()
+	adminMux.ServeHTTP(loginRec, loginReq)
+	var loginBody struct {
+		CSRFToken string `json:"csrf_token"`
+	}
+	_ = json.Unmarshal(loginRec.Body.Bytes(), &loginBody)
+	cookies := loginRec.Result().Cookies()
+
+	doAdmin := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("X-CSRF-Token", loginBody.CSRFToken)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		adminMux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Default (seerr_separate_manifest=false): FinRelay manifest emits Seerr stream.
+	rec := doAdmin(http.MethodPut, "/api/users/"+user.ID+"/seerr", `{"seerr_enabled":true,"seerr_user_id":42,"seerr_separate_manifest":false}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put seerr combined failed: %d %s", rec.Code, rec.Body.String())
+	}
+	combRec := httptest.NewRecorder()
+	deliveryMux.ServeHTTP(combRec, httptest.NewRequest(http.MethodGet, "/"+user.ManifestToken+"/stream/movie/tmdb:777.json", nil))
+	var combStreams stremio.StreamResponse
+	_ = json.Unmarshal(combRec.Body.Bytes(), &combStreams)
+	if len(combStreams.Streams) != 1 || !strings.Contains(combStreams.Streams[0].URL, "/"+user.ManifestToken+"/seerr/request/movie/777.mp4") {
+		t.Fatalf("expected Seerr stream in FinRelay manifest when combined, got %+v", combStreams.Streams)
+	}
+
+	// Enable separate Seerr manifest via Admin API.
+	sepRec := doAdmin(http.MethodPut, "/api/users/"+user.ID+"/seerr", `{"seerr_enabled":true,"seerr_user_id":42,"seerr_separate_manifest":true}`)
+	if sepRec.Code != http.StatusOK {
+		t.Fatalf("put seerr separate failed: %d %s", sepRec.Code, sepRec.Body.String())
+	}
+	var dto adminUserDTO
+	_ = json.Unmarshal(sepRec.Body.Bytes(), &dto)
+	if !dto.SeerrSeparateManifest || dto.SeerrManifestURL == "" {
+		t.Fatalf("expected seerr_manifest_url populated, got %+v", dto)
+	}
+	reloaded, _ := st.GetUser(context.Background(), user.ID)
+	seerrTok := reloaded.SeerrManifestToken
+
+	// UI pages display Manifest Seerr.
+	for _, p := range []string{"/users", "/users/" + user.ID + "/edit"} {
+		pageRec := doAdmin(http.MethodGet, p, "")
+		if pageRec.Code != http.StatusOK || !strings.Contains(pageRec.Body.String(), "Manifest Seerr") || !strings.Contains(pageRec.Body.String(), seerrTok) {
+			t.Fatalf("expected %s to render Manifest Seerr URL, code=%d", p, pageRec.Code)
+		}
+	}
+
+	// Seerr manifest is stream-only with external ID prefixes only.
+	manRec := httptest.NewRecorder()
+	deliveryMux.ServeHTTP(manRec, httptest.NewRequest(http.MethodGet, "/"+seerrTok+"/manifest.json", nil))
+	if manRec.Code != http.StatusOK {
+		t.Fatalf("seerr manifest status = %d %s", manRec.Code, manRec.Body.String())
+	}
+	var man stremio.Manifest
+	_ = json.Unmarshal(manRec.Body.Bytes(), &man)
+	if !strings.HasSuffix(man.ID, ".seerr") || !strings.Contains(man.Name, "Jellyseerr") || man.WatchState != nil {
+		t.Fatalf("unexpected seerr manifest identity/watchState: %+v", man)
+	}
+	if len(man.Resources) != 1 || man.Resources[0] != "stream" {
+		t.Fatalf("expected stream-only resource, got %+v", man.Resources)
+	}
+	if strings.Join(man.IDPrefixes, ",") != "tt,tmdb:,tvdb:" {
+		t.Fatalf("unexpected seerr idPrefixes: %+v", man.IDPrefixes)
+	}
+
+	// FinRelay Proxied & Direct manifests stop emitting Seerr entries.
+	for _, tok := range []string{user.ManifestToken, user.DirectManifestToken} {
+		sRec := httptest.NewRecorder()
+		deliveryMux.ServeHTTP(sRec, httptest.NewRequest(http.MethodGet, "/"+tok+"/stream/movie/tmdb:777.json", nil))
+		var sr stremio.StreamResponse
+		_ = json.Unmarshal(sRec.Body.Bytes(), &sr)
+		if len(sr.Streams) != 0 {
+			t.Fatalf("expected no Seerr stream on FinRelay token when separate manifest enabled, got %+v", sr.Streams)
+		}
+	}
+
+	// Seerr manifest returns empty streams for titles already present in Jellyfin.
+	existRec := httptest.NewRecorder()
+	deliveryMux.ServeHTTP(existRec, httptest.NewRequest(http.MethodGet, "/"+seerrTok+"/stream/movie/tt1111111.json", nil))
+	var existSR stremio.StreamResponse
+	_ = json.Unmarshal(existRec.Body.Bytes(), &existSR)
+	if len(existSR.Streams) != 0 {
+		t.Fatalf("expected empty streams on Seerr manifest for existing Jellyfin movie, got %+v", existSR.Streams)
+	}
+
+	// Seerr manifest returns missing-media request URL scoped to seerrTok (never FinRelay token).
+	missRec := httptest.NewRecorder()
+	deliveryMux.ServeHTTP(missRec, httptest.NewRequest(http.MethodGet, "/"+seerrTok+"/stream/movie/tmdb:777.json", nil))
+	var missSR stremio.StreamResponse
+	_ = json.Unmarshal(missRec.Body.Bytes(), &missSR)
+	if len(missSR.Streams) != 1 || !strings.Contains(missSR.Streams[0].URL, "/"+seerrTok+"/seerr/request/movie/777.mp4") {
+		t.Fatalf("expected Seerr stream scoped to seerrTok, got %+v", missSR.Streams)
+	}
+	if strings.Contains(missSR.Streams[0].URL, user.ManifestToken) || strings.Contains(missSR.Streams[0].URL, user.DirectManifestToken) {
+		t.Fatalf("Seerr stream leaked FinRelay manifest token: %q", missSR.Streams[0].URL)
+	}
+
+	// Seerr token is blocked (404) from non-Seerr routes.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/" + seerrTok + "/catalog/movie/finrelay-movies.json"},
+		{http.MethodGet, "/" + seerrTok + "/meta/movie/tt1111111.json"},
+		{http.MethodGet, "/" + seerrTok + "/subtitles/movie/tt1111111.json"},
+		{http.MethodGet, "/" + seerrTok + "/watch_state/pull.json"},
+		{http.MethodPost, "/" + seerrTok + "/watch_state/push/movie/tt1111111.json"},
+		{http.MethodGet, "/" + seerrTok + "/proxy/stream/jf-existing/ms-1"},
+	} {
+		bRec := httptest.NewRecorder()
+		deliveryMux.ServeHTTP(bRec, httptest.NewRequest(tc.method, tc.path, nil))
+		if bRec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 for Seerr token on %s %s, got %d", tc.method, tc.path, bRec.Code)
+		}
+	}
+
+	// FinRelay Proxied & Direct tokens are blocked (404) from Seerr actions while separate manifest is enabled.
+	for _, tok := range []string{user.ManifestToken, user.DirectManifestToken} {
+		for _, p := range []string{"/" + tok + "/seerr/request/movie/777.mp4", "/" + tok + "/seerr/confirm/movie/777"} {
+			bRec := httptest.NewRecorder()
+			deliveryMux.ServeHTTP(bRec, httptest.NewRequest(http.MethodGet, p, nil))
+			if bRec.Code != http.StatusNotFound {
+				t.Fatalf("expected 404 for FinRelay token on %s, got %d", p, bRec.Code)
+			}
+		}
+	}
+
+	// Clicking Seerr MP4 action via seerrTok submits attributed to seerr_user_id 42.
+	actRec := httptest.NewRecorder()
+	deliveryMux.ServeHTTP(actRec, httptest.NewRequest(http.MethodGet, "/"+seerrTok+"/seerr/request/movie/777.mp4", nil))
+	if actRec.Code != http.StatusOK || actRec.Header().Get("Content-Type") != "video/mp4" {
+		t.Fatalf("seerr action via seerrTok failed: %d ct=%q", actRec.Code, actRec.Header().Get("Content-Type"))
+	}
+	mu.Lock()
+	gotUsers := strings.Join(requestedUsers, ",")
+	mu.Unlock()
+	if gotUsers != "42" {
+		t.Fatalf("expected X-Api-User=42, got %q", gotUsers)
+	}
+
+	// Rotate Seerr token: old token returns 404 immediately, new token returns 200, Proxied remains 200.
+	rotRec := doAdmin(http.MethodPost, "/api/users/"+user.ID+"/seerr-token", "")
+	if rotRec.Code != http.StatusOK {
+		t.Fatalf("rotate seerr token failed: %d %s", rotRec.Code, rotRec.Body.String())
+	}
+	reloaded, _ = st.GetUser(context.Background(), user.ID)
+	oldCheck := httptest.NewRecorder()
+	deliveryMux.ServeHTTP(oldCheck, httptest.NewRequest(http.MethodGet, "/"+seerrTok+"/manifest.json", nil))
+	if oldCheck.Code != http.StatusNotFound {
+		t.Fatalf("expected old Seerr token 404 after rotate, got %d", oldCheck.Code)
+	}
+	newCheck := httptest.NewRecorder()
+	deliveryMux.ServeHTTP(newCheck, httptest.NewRequest(http.MethodGet, "/"+reloaded.SeerrManifestToken+"/manifest.json", nil))
+	if newCheck.Code != http.StatusOK {
+		t.Fatalf("expected new Seerr token 200 after rotate, got %d", newCheck.Code)
+	}
+	proxCheck := httptest.NewRecorder()
+	deliveryMux.ServeHTTP(proxCheck, httptest.NewRequest(http.MethodGet, "/"+user.ManifestToken+"/manifest.json", nil))
+	if proxCheck.Code != http.StatusOK {
+		t.Fatalf("expected Proxied token unaffected after Seerr rotate, got %d", proxCheck.Code)
+	}
+}

@@ -334,6 +334,7 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 		ShowCatalog      *bool  `json:"show_catalog"`
 		EnableSearch     *bool  `json:"enable_search"`
 		EnableSubtitles  *bool  `json:"enable_subtitles"`
+		EnableMeta       *bool  `json:"enable_meta"`
 		EnableImages     *bool  `json:"enable_images"`
 		StreamNamePrefix string `json:"stream_name_prefix"`
 		Enabled          *bool  `json:"enabled"`
@@ -383,7 +384,7 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 
 	settings, _ := a.st.GetAppSettings(ctx)
 
-	showCatalog, enableSearch, enableSubs, enableImages, enabled := true, true, true, true, true
+	showCatalog, enableSearch, enableSubs, enableMeta, enableImages, enabled := true, true, true, true, true, true
 	if req.ShowCatalog != nil {
 		showCatalog = *req.ShowCatalog
 	}
@@ -392,6 +393,12 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.EnableSubtitles != nil {
 		enableSubs = *req.EnableSubtitles
+	}
+	if req.EnableMeta != nil {
+		enableMeta = *req.EnableMeta
+		if req.EnableImages == nil {
+			enableImages = enableMeta
+		}
 	}
 	if req.EnableImages != nil {
 		enableImages = *req.EnableImages
@@ -413,6 +420,7 @@ func (a *adminApp) handleAPIUserCreate(w http.ResponseWriter, r *http.Request) {
 		ShowCatalog:               showCatalog,
 		EnableSearch:              enableSearch,
 		EnableSubtitles:           enableSubs,
+		EnableMeta:                &enableMeta,
 		EnableImages:              enableImages,
 		AllowedLibraryIDs:         []string{},
 		StreamNamePrefix:          req.StreamNamePrefix,
@@ -435,6 +443,7 @@ func (a *adminApp) handleAPIUserUpdate(w http.ResponseWriter, r *http.Request) {
 		ShowCatalog      bool   `json:"show_catalog"`
 		EnableSearch     bool   `json:"enable_search"`
 		EnableSubtitles  bool   `json:"enable_subtitles"`
+		EnableMeta       *bool  `json:"enable_meta"`
 		EnableImages     *bool  `json:"enable_images"`
 		StreamNamePrefix string `json:"stream_name_prefix"`
 		Enabled          bool   `json:"enabled"`
@@ -447,6 +456,10 @@ func (a *adminApp) handleAPIUserUpdate(w http.ResponseWriter, r *http.Request) {
 	enableImages := true
 	if req.EnableImages != nil {
 		enableImages = *req.EnableImages
+	} else if req.EnableMeta != nil {
+		enableImages = *req.EnableMeta
+	} else if existing, err := a.st.GetUser(ctx, id); err == nil {
+		enableImages = existing.EnableImages
 	}
 	u, err := a.st.UpdateUser(ctx, id, store.UpdateUserInput{
 		DisplayName:               req.DisplayName,
@@ -456,6 +469,7 @@ func (a *adminApp) handleAPIUserUpdate(w http.ResponseWriter, r *http.Request) {
 		ShowCatalog:               req.ShowCatalog,
 		EnableSearch:              req.EnableSearch,
 		EnableSubtitles:           req.EnableSubtitles,
+		EnableMeta:                req.EnableMeta,
 		EnableImages:              enableImages,
 		AllowedLibraryIDs:         []string{},
 		StreamNamePrefix:          req.StreamNamePrefix,

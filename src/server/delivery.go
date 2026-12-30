@@ -181,10 +181,10 @@ func NewDeliveryMuxWithDeps(deps DeliveryDeps) http.Handler {
 		stremioSvc.SetSeerr(seerrSvc)
 	}
 
-	resolveAndServe := func(requireProxied bool, handler func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer)) http.HandlerFunc {
+	resolveAndServe := func(allow func(kind store.ManifestKind, mode store.DeliveryMode, user *store.User) bool, handler func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer, kind store.ManifestKind)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			token := r.PathValue("token")
-			user, effectiveMode, viaDirectAlias, err := cache.ResolveManifestToken(r.Context(), st, token)
+			user, effectiveMode, kind, err := cache.ResolveManifestTokenWithKind(r.Context(), st, token)
 			if errors.Is(err, store.ErrNotFound) {
 				writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 				return
@@ -198,9 +198,7 @@ func NewDeliveryMuxWithDeps(deps DeliveryDeps) http.Handler {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "jellyfin authentication expired"})
 				return
 			}
-			// Keep secondary Direct tokens strictly scoped away from /proxy/* endpoints
-			// independent of URL path formatting.
-			if requireProxied && (viaDirectAlias || effectiveMode != store.DeliveryModeProxied) {
+			if allow != nil && !allow(kind, effectiveMode, user) {
 				writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 				return
 			}
@@ -219,14 +217,49 @@ func NewDeliveryMuxWithDeps(deps DeliveryDeps) http.Handler {
 			}
 			reqUser := *user
 			reqUser.DeliveryMode = effectiveMode
-			handler(w, r, &reqUser, srv)
+			handler(w, r, &reqUser, srv, kind)
 		}
 	}
+	// Primary/Direct FinRelay tokens only (blocks Seerr tokens from catalog/meta/subtitles/watch_state).
 	withUser := func(handler func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer)) http.HandlerFunc {
-		return resolveAndServe(false, handler)
+		return resolveAndServe(
+			func(kind store.ManifestKind, _ store.DeliveryMode, _ *store.User) bool {
+				return kind == store.ManifestKindProxied || kind == store.ManifestKindDirect
+			},
+			func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer, _ store.ManifestKind) {
+				handler(w, r, user, srv)
+			},
+		)
 	}
+	// Keep secondary Direct and Seerr tokens strictly scoped away from /proxy/* endpoints.
 	withProxiedUser := func(handler func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer)) http.HandlerFunc {
-		return resolveAndServe(true, handler)
+		return resolveAndServe(
+			func(kind store.ManifestKind, mode store.DeliveryMode, _ *store.User) bool {
+				return kind == store.ManifestKindProxied && mode == store.DeliveryModeProxied
+			},
+			func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer, _ store.ManifestKind) {
+				handler(w, r, user, srv)
+			},
+		)
+	}
+	// Endpoints shared between FinRelay manifests and the optional Seerr-only manifest.
+	withManifestUser := func(handler func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer, kind store.ManifestKind)) http.HandlerFunc {
+		return resolveAndServe(nil, handler)
+	}
+	// When separate Seerr manifest is enabled, Seerr action URLs only accept the Seerr token.
+	// When disabled, FinRelay Proxied/Direct tokens serve Seerr actions (Seerr tokens fail closed).
+	withSeerrActionUser := func(handler func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer)) http.HandlerFunc {
+		return resolveAndServe(
+			func(kind store.ManifestKind, _ store.DeliveryMode, user *store.User) bool {
+				if user.SeerrSeparateManifest {
+					return kind == store.ManifestKindSeerr
+				}
+				return kind == store.ManifestKindProxied || kind == store.ManifestKindDirect
+			},
+			func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer, _ store.ManifestKind) {
+				handler(w, r, user, srv)
+			},
+		)
 	}
 
 	mux := http.NewServeMux()
@@ -234,7 +267,11 @@ func NewDeliveryMuxWithDeps(deps DeliveryDeps) http.Handler {
 	mux.HandleFunc("GET /logo.png", handleLogo(logger))
 	mux.HandleFunc("GET /seerr/confirm.css", handleSeerrConfirmCSS)
 
-	mux.HandleFunc("GET /{token}/manifest.json", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
+	mux.HandleFunc("GET /{token}/manifest.json", withManifestUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer, kind store.ManifestKind) {
+		if kind == store.ManifestKindSeerr {
+			stremioSvc.ServeSeerrManifest(w, r, user, srv)
+			return
+		}
 		stremioSvc.ServeManifest(w, r, user, srv)
 	}))
 
@@ -265,10 +302,14 @@ func NewDeliveryMuxWithDeps(deps DeliveryDeps) http.Handler {
 		stremioSvc.ServeMeta(w, r, user, srv, r.PathValue("type"), mediaID)
 	}))
 
-	mux.HandleFunc("GET /{token}/stream/{type}/{id}", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
+	mux.HandleFunc("GET /{token}/stream/{type}/{id}", withManifestUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer, kind store.ManifestKind) {
 		mediaID, ok := stripJSONSuffix(r.PathValue("id"))
 		if !ok {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+			return
+		}
+		if kind == store.ManifestKindSeerr {
+			stremioSvc.ServeSeerrStream(w, r, user, srv, r.PathValue("type"), mediaID)
 			return
 		}
 		stremioSvc.ServeStream(w, r, user, srv, r.PathValue("type"), mediaID)
@@ -297,7 +338,7 @@ func NewDeliveryMuxWithDeps(deps DeliveryDeps) http.Handler {
 	}))
 
 	// Seerr missing-media action routes (token-scoped, zero SSRF, zero false playback logging).
-	mux.HandleFunc("GET /{token}/seerr/request/{type}/{tmdbId}", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
+	mux.HandleFunc("GET /{token}/seerr/request/{type}/{tmdbId}", withSeerrActionUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
 		rawTMDB, ok := stripMP4Suffix(r.PathValue("tmdbId"))
 		if !ok {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
@@ -305,7 +346,7 @@ func NewDeliveryMuxWithDeps(deps DeliveryDeps) http.Handler {
 		}
 		handleSeerrMP4Action(w, r, seerrSvc, user, srv, r.PathValue("type"), rawTMDB, "")
 	}))
-	mux.HandleFunc("GET /{token}/seerr/request/{type}/{tmdbId}/{season}", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
+	mux.HandleFunc("GET /{token}/seerr/request/{type}/{tmdbId}/{season}", withSeerrActionUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
 		rawSeason, ok := stripMP4Suffix(r.PathValue("season"))
 		if !ok {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
@@ -313,16 +354,16 @@ func NewDeliveryMuxWithDeps(deps DeliveryDeps) http.Handler {
 		}
 		handleSeerrMP4Action(w, r, seerrSvc, user, srv, r.PathValue("type"), r.PathValue("tmdbId"), rawSeason)
 	}))
-	mux.HandleFunc("GET /{token}/seerr/confirm/{type}/{tmdbId}", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
+	mux.HandleFunc("GET /{token}/seerr/confirm/{type}/{tmdbId}", withSeerrActionUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
 		handleSeerrConfirmPage(w, r, st, seerrSvc, user, srv, r.PathValue("type"), r.PathValue("tmdbId"), "")
 	}))
-	mux.HandleFunc("POST /{token}/seerr/confirm/{type}/{tmdbId}", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
+	mux.HandleFunc("POST /{token}/seerr/confirm/{type}/{tmdbId}", withSeerrActionUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
 		handleSeerrConfirmSubmit(w, r, seerrSvc, user, srv, r.PathValue("type"), r.PathValue("tmdbId"), "")
 	}))
-	mux.HandleFunc("GET /{token}/seerr/confirm/{type}/{tmdbId}/{season}", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
+	mux.HandleFunc("GET /{token}/seerr/confirm/{type}/{tmdbId}/{season}", withSeerrActionUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
 		handleSeerrConfirmPage(w, r, st, seerrSvc, user, srv, r.PathValue("type"), r.PathValue("tmdbId"), r.PathValue("season"))
 	}))
-	mux.HandleFunc("POST /{token}/seerr/confirm/{type}/{tmdbId}/{season}", withUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
+	mux.HandleFunc("POST /{token}/seerr/confirm/{type}/{tmdbId}/{season}", withSeerrActionUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
 		handleSeerrConfirmSubmit(w, r, seerrSvc, user, srv, r.PathValue("type"), r.PathValue("tmdbId"), r.PathValue("season"))
 	}))
 
@@ -334,8 +375,8 @@ func NewDeliveryMuxWithDeps(deps DeliveryDeps) http.Handler {
 		proxySvc.ServeSubtitles(w, r, user, srv, r.PathValue("itemId"), r.PathValue("mediaSourceId"), r.PathValue("indexAndExt"))
 	}))
 	mux.HandleFunc("GET /{token}/proxy/image/{itemId}/{imageType}", withProxiedUser(func(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
-		if !user.EnableImages {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "image delivery disabled"})
+		if !user.EnableMeta || !user.EnableImages {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "metadata and image delivery disabled"})
 			return
 		}
 		proxySvc.ServeImage(w, r, user, srv, r.PathValue("itemId"), r.PathValue("imageType"))

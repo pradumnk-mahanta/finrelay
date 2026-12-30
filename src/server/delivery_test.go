@@ -243,14 +243,21 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 		t.Fatalf("expected forwarded HTTPS logo URL from trusted proxy, got %q", httpsManifest.Logo)
 	}
 
+	if aliceManifest.Catalogs[0].ShowInHome != nil {
+		t.Fatalf("alice catalog should omit showInHome when ShowCatalog=true, got %v", *aliceManifest.Catalogs[0].ShowInHome)
+	}
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+bob.ManifestToken+"/manifest.json", nil))
 	var bobManifest stremio.Manifest
 	_ = json.Unmarshal(rec.Body.Bytes(), &bobManifest)
 	if bobManifest.Name != "FinRelay · Home" || bobManifest.ID == aliceManifest.ID ||
 		len(bobManifest.Catalogs) != 1 || bobManifest.Catalogs[0].ID != "finrelay-lib-lib-kids" ||
-		!bobManifest.Catalogs[0].Extra[0].IsRequired {
-		t.Fatalf("bob manifest should expose only Kids library with search isRequired=true: %+v", bobManifest)
+		!bobManifest.Catalogs[0].Extra[0].IsRequired ||
+		bobManifest.Catalogs[0].ShowInHome == nil || *bobManifest.Catalogs[0].ShowInHome {
+		t.Fatalf("bob manifest should expose only Kids library with search isRequired=true and showInHome=false: %+v", bobManifest)
+	}
+	if !strings.Contains(rec.Body.String(), `"showInHome":false`) {
+		t.Fatalf("expected explicit showInHome:false in bob manifest JSON, got %s", rec.Body.String())
 	}
 	if aliceManifest.WatchState == nil || aliceManifest.WatchState.Version != 2 || aliceManifest.WatchState.Push == nil {
 		t.Fatalf("expected watchState v2 push declared on manifest: %+v", aliceManifest)
@@ -259,6 +266,24 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 		if str, ok := rEntry.(string); ok && str == "subtitles" {
 			t.Fatalf("bob manifest should omit subtitles resource")
 		}
+	}
+	// When both ShowCatalog and EnableSearch are false, manifest omits "catalog" resource and emits catalogs: [].
+	stremioSvcNoCat := stremio.NewService(jfClient, res, "0.1.0-test", nil, nil)
+	noCatUser := *bob
+	noCatUser.ShowCatalog = false
+	noCatUser.EnableSearch = false
+	noCatManifest := stremioSvcNoCat.BuildManifest(&noCatUser, srv, nil)
+	if len(noCatManifest.Catalogs) != 0 {
+		t.Fatalf("expected empty catalogs when ShowCatalog=false and EnableSearch=false, got %+v", noCatManifest.Catalogs)
+	}
+	for _, rEntry := range noCatManifest.Resources {
+		if str, ok := rEntry.(string); ok && str == "catalog" {
+			t.Fatalf("expected catalog resource omitted when ShowCatalog=false and EnableSearch=false")
+		}
+	}
+	noCatJSON, _ := json.Marshal(noCatManifest)
+	if !strings.Contains(string(noCatJSON), `"catalogs":[]`) {
+		t.Fatalf("expected JSON catalogs:[] when disabled, got %s", noCatJSON)
 	}
 
 	// 2. Catalog isolation (per-library catalog ID) + encoded '&' search + proxied vs direct image URLs.
@@ -428,6 +453,55 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/proxy/image/jf-matrix/Primary", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 on /proxy/image when EnableImages=false, got %d", rec.Code)
+	}
+
+	// 5c. Disabling EnableMeta omits "meta" resource, returns 404 on /meta and /proxy/image,
+	// and strips description/genres/releaseInfo/imdbRating/images from catalog previews.
+	metaFalse := false
+	if _, err := st.UpdateUser(ctx, alice.ID, store.UpdateUserInput{
+		DisplayName: alice.DisplayName, DeliveryMode: alice.DeliveryMode,
+		ShowCatalog: true, EnableSearch: true, EnableSubtitles: true, EnableMeta: &metaFalse, EnableImages: true, Enabled: true,
+	}); err != nil {
+		t.Fatalf("disable meta: %v", err)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/manifest.json", nil))
+	var noMetaManifest stremio.Manifest
+	_ = json.Unmarshal(rec.Body.Bytes(), &noMetaManifest)
+	for _, rEntry := range noMetaManifest.Resources {
+		if str, ok := rEntry.(string); ok && str == "meta" {
+			t.Fatalf("expected meta resource omitted when EnableMeta=false: %+v", noMetaManifest.Resources)
+		}
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/meta/series/tt0903747.json", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on /meta when EnableMeta=false, got %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/catalog/movie/finrelay-lib-lib-movies.json", nil))
+	var noMetaCat stremio.CatalogResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &noMetaCat)
+	if len(noMetaCat.Metas) != 1 {
+		t.Fatalf("expected 1 catalog preview when EnableMeta=false, got %+v", noMetaCat.Metas)
+	}
+	mp := noMetaCat.Metas[0]
+	if mp.ID == "" || mp.Type != "movie" || mp.Name == "" ||
+		mp.Description != "" || len(mp.Genres) != 0 || mp.ReleaseInfo != "" || mp.IMDbRating != "" ||
+		mp.Poster != "" || mp.Background != "" || mp.Logo != "" {
+		t.Fatalf("expected minimal catalog preview when EnableMeta=false, got %+v", mp)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/proxy/image/jf-matrix/Primary", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on /proxy/image when EnableMeta=false, got %d", rec.Code)
+	}
+	metaTrue := true
+	if _, err := st.UpdateUser(ctx, alice.ID, store.UpdateUserInput{
+		DisplayName: alice.DisplayName, DeliveryMode: alice.DeliveryMode,
+		ShowCatalog: true, EnableSearch: true, EnableSubtitles: true, EnableMeta: &metaTrue, EnableImages: true, Enabled: true,
+	}); err != nil {
+		t.Fatalf("re-enable meta: %v", err)
 	}
 
 	// 6. Token rotation immediately invalidates old manifest URL.

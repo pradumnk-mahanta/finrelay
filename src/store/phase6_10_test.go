@@ -138,8 +138,59 @@ func TestSyncConfigAndSeerrStoreRoundTripAndRedaction(t *testing.T) {
 		t.Fatalf("UpdateUserSeerrSettings: %v", err)
 	}
 	reloadedUser, err := st.GetUser(ctx, user.ID)
-	if err != nil || !reloadedUser.SeerrEnabled || reloadedUser.SeerrUserID == nil || *reloadedUser.SeerrUserID != 7 {
+	if err != nil || !reloadedUser.SeerrEnabled || reloadedUser.SeerrUserID == nil || *reloadedUser.SeerrUserID != 7 || reloadedUser.SeerrSeparateManifest {
 		t.Fatalf("unexpected user seerr fields: %+v err=%v", reloadedUser, err)
+	}
+
+	// Enabling separate Seerr manifest generates an encrypted token isolated from legacy ResolveManifestToken.
+	if err := st.UpdateUserSeerrOptions(ctx, user.ID, true, &seerrUID, true); err != nil {
+		t.Fatalf("UpdateUserSeerrOptions(true): %v", err)
+	}
+	reloadedUser, err = st.GetUser(ctx, user.ID)
+	if err != nil || !reloadedUser.SeerrSeparateManifest || reloadedUser.SeerrManifestToken == "" {
+		t.Fatalf("expected seerr manifest token generated, got %+v err=%v", reloadedUser, err)
+	}
+	userJSON, _ := json.Marshal(reloadedUser)
+	userLogStr := slog.AnyValue(*reloadedUser).Resolve().String()
+	if strings.Contains(string(userJSON), reloadedUser.SeerrManifestToken) || strings.Contains(userLogStr, reloadedUser.SeerrManifestToken) {
+		t.Fatal("seerr manifest token leaked in JSON or logs")
+	}
+	if _, _, kind, err := st.ResolveManifestTokenWithKind(ctx, reloadedUser.SeerrManifestToken); err != nil || kind != ManifestKindSeerr {
+		t.Fatalf("expected ManifestKindSeerr, got kind=%q err=%v", kind, err)
+	}
+	if _, _, _, err := st.ResolveManifestToken(ctx, reloadedUser.SeerrManifestToken); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("legacy ResolveManifestToken must reject Seerr token, got err=%v", err)
+	}
+	// UpdateUserSeerrSettings must preserve SeerrSeparateManifest.
+	if err := st.UpdateUserSeerrSettings(ctx, user.ID, true, &seerrUID); err != nil {
+		t.Fatalf("UpdateUserSeerrSettings preserve: %v", err)
+	}
+	oldSeerrTok := reloadedUser.SeerrManifestToken
+	newSeerrTok, err := st.RotateUserSeerrManifestToken(ctx, user.ID)
+	if err != nil || newSeerrTok == "" || newSeerrTok == oldSeerrTok {
+		t.Fatalf("RotateUserSeerrManifestToken failed: err=%v", err)
+	}
+	if _, _, _, err := st.ResolveManifestTokenWithKind(ctx, oldSeerrTok); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected old Seerr token invalid after rotate, got %v", err)
+	}
+	if _, _, kind, err := st.ResolveManifestTokenWithKind(ctx, newSeerrTok); err != nil || kind != ManifestKindSeerr {
+		t.Fatalf("expected new Seerr token active, got kind=%q err=%v", kind, err)
+	}
+	if _, _, kind, err := st.ResolveManifestTokenWithKind(ctx, reloadedUser.ManifestToken); err != nil || kind != ManifestKindProxied {
+		t.Fatalf("expected primary Proxied token unaffected, got kind=%q err=%v", kind, err)
+	}
+	// Disabling separate manifest fails closed on the Seerr token while preserving it for re-enable.
+	if err := st.UpdateUserSeerrOptions(ctx, user.ID, true, &seerrUID, false); err != nil {
+		t.Fatalf("UpdateUserSeerrOptions(false): %v", err)
+	}
+	if _, _, _, err := st.ResolveManifestTokenWithKind(ctx, newSeerrTok); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected Seerr token rejected when separate manifest disabled, got %v", err)
+	}
+	if err := st.UpdateUserSeerrOptions(ctx, user.ID, true, &seerrUID, true); err != nil {
+		t.Fatalf("UpdateUserSeerrOptions(re-enable): %v", err)
+	}
+	if _, _, kind, err := st.ResolveManifestTokenWithKind(ctx, newSeerrTok); err != nil || kind != ManifestKindSeerr {
+		t.Fatalf("expected Seerr token preserved on re-enable, got kind=%q err=%v", kind, err)
 	}
 
 	// Deleting user cascades sync config and state.

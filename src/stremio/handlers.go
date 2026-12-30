@@ -95,6 +95,13 @@ func (s *Service) BuildManifest(user *store.User, srv *store.JellyfinServer, vie
 
 	if user.ShowCatalog || user.EnableSearch {
 		resources = append(resources, "catalog")
+		var showInHome *bool
+		if !user.ShowCatalog {
+			// Some clients (e.g., Nuvio TV via AIOStreams) ignore extra[].isRequired and still
+			// render search-only catalogs on Home unless showInHome is explicitly false.
+			f := false
+			showInHome = &f
+		}
 		var extra []CatalogExtra
 		if user.EnableSearch {
 			extra = append(extra, CatalogExtra{
@@ -110,23 +117,27 @@ func (s *Service) BuildManifest(user *store.User, srv *store.JellyfinServer, vie
 				continue
 			}
 			catalogs = append(catalogs, CatalogDefinition{
-				Type:  mediaType,
-				ID:    CatalogLibraryPrefix + v.ID,
-				Name:  v.Name,
-				Extra: extra,
+				Type:       mediaType,
+				ID:         CatalogLibraryPrefix + v.ID,
+				Name:       v.Name,
+				ShowInHome: showInHome,
+				Extra:      extra,
 			})
 		}
 
 		// Fallback if Jellyfin views could not be loaded or none matched standard movie/tvshows types.
 		if len(catalogs) == 0 {
 			catalogs = append(catalogs,
-				CatalogDefinition{Type: "movie", ID: CatalogMoviesID, Name: addonName + " Movies", Extra: extra},
-				CatalogDefinition{Type: "series", ID: CatalogSeriesID, Name: addonName + " Series", Extra: extra},
+				CatalogDefinition{Type: "movie", ID: CatalogMoviesID, Name: addonName + " Movies", ShowInHome: showInHome, Extra: extra},
+				CatalogDefinition{Type: "series", ID: CatalogSeriesID, Name: addonName + " Series", ShowInHome: showInHome, Extra: extra},
 			)
 		}
 	}
 
-	resources = append(resources, "meta", "stream")
+	if user.EnableMeta {
+		resources = append(resources, "meta")
+	}
+	resources = append(resources, "stream")
 	if user.EnableSubtitles {
 		resources = append(resources, "subtitles")
 	}
@@ -188,6 +199,44 @@ func (s *Service) ServeManifest(w http.ResponseWriter, r *http.Request, user *st
 	writeJSON(w, http.StatusOK, manifest)
 }
 
+// BuildSeerrManifest produces a stream-only Stremio manifest scoped strictly to Seerr
+// missing-media requests (no catalog, meta, subtitles, watch_state, or jf: IDs).
+func (s *Service) BuildSeerrManifest(user *store.User, seerrSrv *store.SeerrServer) Manifest {
+	seerrName := "Seerr"
+	if seerrSrv != nil && strings.TrimSpace(seerrSrv.Name) != "" {
+		seerrName = strings.TrimSpace(seerrSrv.Name)
+	}
+	return Manifest{
+		ID:          "org.finrelay.user." + shortID(user.ID) + ".seerr",
+		Version:     s.version,
+		Name:        "FinRelay · " + seerrName + " (Requests)",
+		Description: fmt.Sprintf("Missing-media request integration for %s, powered by FinRelay.", seerrName),
+		Logo:        DefaultLogoURL,
+		Resources:   []any{"stream"},
+		Types:       []string{"movie", "series"},
+		IDPrefixes:  []string{"tt", "tmdb:", "tvdb:"},
+		Catalogs:    []CatalogDefinition{},
+	}
+}
+
+// ServeSeerrManifest writes /{seerrToken}/manifest.json for users with separate Seerr manifest enabled.
+func (s *Service) ServeSeerrManifest(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer) {
+	if s.seerr == nil || srv == nil || !user.SeerrEnabled || !user.SeerrSeparateManifest {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	seerrSrv, err := s.seerr.GetServer(r.Context(), srv.ID)
+	if err != nil || !seerrSrv.Enabled {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	manifest := s.BuildSeerrManifest(user, seerrSrv)
+	if deliveryBase, _ := s.baseURLs(r, user, srv); strings.HasPrefix(strings.ToLower(deliveryBase), "https://") {
+		manifest.Logo = deliveryBase + "/logo.png"
+	}
+	writeJSON(w, http.StatusOK, manifest)
+}
+
 // ServeCatalog handles /{token}/catalog/{type}/{id}.json and /{extra}.json.
 func (s *Service) ServeCatalog(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer, mediaType, catalogID, extraRaw string) {
 	jfType, parentID, ok := mapCatalogTarget(mediaType, catalogID)
@@ -235,6 +284,10 @@ func (s *Service) ServeCatalog(w http.ResponseWriter, r *http.Request, user *sto
 
 // ServeMeta handles /{token}/meta/{type}/{id}.json.
 func (s *Service) ServeMeta(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer, mediaType, rawID string) {
+	if !user.EnableMeta {
+		writeJSON(w, http.StatusNotFound, MetaResponse{Meta: nil})
+		return
+	}
 	if mediaType != "movie" && mediaType != "series" {
 		writeJSON(w, http.StatusNotFound, MetaResponse{Meta: nil})
 		return
@@ -306,6 +359,46 @@ func (s *Service) ServeMeta(w http.ResponseWriter, r *http.Request, user *store.
 	writeJSON(w, http.StatusOK, MetaResponse{Meta: &meta})
 }
 
+// ServeSeerrStream handles /{seerrToken}/stream/{type}/{id}.json for dedicated Seerr-only manifests.
+// Never returns playable Jellyfin streams and never submits Seerr requests or playback reports.
+func (s *Service) ServeSeerrStream(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer, mediaType, rawID string) {
+	if s.seerr == nil || srv == nil || !user.SeerrEnabled || !user.SeerrSeparateManifest {
+		writeJSON(w, http.StatusOK, StreamResponse{Streams: []Stream{}})
+		return
+	}
+	if mediaType != "movie" && mediaType != "series" {
+		writeJSON(w, http.StatusOK, StreamResponse{Streams: []Stream{}})
+		return
+	}
+
+	_, _, err := s.resolver.Resolve(r.Context(), user, srv, mediaType, rawID)
+	if err == nil {
+		// Title is already available in Jellyfin; do not emit playback URLs or request entries.
+		writeJSON(w, http.StatusOK, StreamResponse{Streams: []Stream{}})
+		return
+	}
+	if errors.Is(err, resolver.ErrNotFound) {
+		deliveryBase, _ := s.baseURLs(r, user, srv)
+		if entry := s.seerr.BuildMissingStreamWithToken(r.Context(), user, srv, deliveryBase, user.SeerrManifestToken, mediaType, rawID); entry != nil {
+			writeJSON(w, http.StatusOK, StreamResponse{Streams: []Stream{{
+				Name:          entry.Name,
+				Description:   entry.Description,
+				URL:           entry.URL,
+				ExternalURL:   entry.ExternalURL,
+				BehaviorHints: StreamBehaviorHints{},
+			}}})
+			return
+		}
+		writeJSON(w, http.StatusOK, StreamResponse{Streams: []Stream{}})
+		return
+	}
+	if errors.Is(err, resolver.ErrUnsupportedID) {
+		writeJSON(w, http.StatusOK, StreamResponse{Streams: []Stream{}})
+		return
+	}
+	s.handleUpstreamError(r.Context(), w, user, err, StreamResponse{Streams: []Stream{}})
+}
+
 // ServeStream handles /{token}/stream/{type}/{id}.json.
 // Never reports POST /Sessions/Playing here — listing streams is not playback.
 func (s *Service) ServeStream(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer, mediaType, rawID string) {
@@ -317,7 +410,7 @@ func (s *Service) ServeStream(w http.ResponseWriter, r *http.Request, user *stor
 	itemID, parsed, err := s.resolver.Resolve(r.Context(), user, srv, mediaType, rawID)
 	if err != nil {
 		if errors.Is(err, resolver.ErrNotFound) {
-			if s.seerr != nil {
+			if s.seerr != nil && !user.SeerrSeparateManifest {
 				deliveryBase, _ := s.baseURLs(r, user, srv)
 				if entry := s.seerr.BuildMissingStream(r.Context(), user, srv, deliveryBase, mediaType, rawID); entry != nil {
 					writeJSON(w, http.StatusOK, StreamResponse{Streams: []Stream{{
@@ -937,9 +1030,12 @@ func mapMetaPreview(item jellyfin.Item, mediaType, deliveryBase, jfDirectBase st
 		Type:        mediaType,
 		Name:        item.Name,
 		PosterShape: "poster",
-		Description: item.Overview,
-		Genres:      item.Genres,
 	}
+	if !user.EnableMeta {
+		return mp
+	}
+	mp.Description = item.Overview
+	mp.Genres = item.Genres
 	if item.ProductionYear > 0 {
 		mp.ReleaseInfo = strconv.Itoa(item.ProductionYear)
 	}

@@ -236,7 +236,7 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 		"show_catalog":      {"on"},
 		"enable_search":     {"on"},
 		"enable_subtitles":  {"on"},
-		"enable_images":     {"on"},
+		"enable_meta":       {"on"},
 	}
 	formReq := httptest.NewRequest(http.MethodPost, "/users", strings.NewReader(userForm.Encode()))
 	formReq.Host = "localhost:7001"
@@ -259,6 +259,9 @@ func TestAdminDashboardAuthCSRFAndWorkflows(t *testing.T) {
 	authMu.Unlock()
 	if formUser.ID == "" || !strings.Contains(formAuthHeader, `DeviceId="`+formUser.JellyfinDeviceID+`"`) || formUser.JellyfinDeviceID != "finrelay-"+formUser.ID {
 		t.Fatalf("form onboarding DeviceId mismatch: header=%q persisted=%q id=%q", formAuthHeader, formUser.JellyfinDeviceID, formUser.ID)
+	}
+	if !formUser.EnableMeta || !formUser.EnableImages {
+		t.Fatalf("expected enable_meta form toggle to enable both EnableMeta and EnableImages: %+v", formUser)
 	}
 	_ = st.DeleteUser(ctx, formUser.ID)
 

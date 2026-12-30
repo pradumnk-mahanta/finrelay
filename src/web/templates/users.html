@@ -37,12 +37,12 @@
       <input type="text" name="stream_name_prefix" placeholder="FinRelay">
     </label>
     <div class="checkbox-row">
-      <label class="checkbox-field"><input type="checkbox" name="show_catalog" checked><span>Show Discover/Home Catalogs</span></label>
-      <label class="checkbox-field"><input type="checkbox" name="enable_search" checked><span>Enable Search</span></label>
+      <label class="checkbox-field"><input type="checkbox" name="enable_meta" checked><span>Enable Metadata</span></label>
       <label class="checkbox-field"><input type="checkbox" name="enable_subtitles" checked><span>Enable Subtitles</span></label>
-      <label class="checkbox-field"><input type="checkbox" name="enable_images" checked><span>Enable Images</span></label>
+      <label class="checkbox-field"><input type="checkbox" name="enable_search" checked><span>Enable Search</span></label>
+      <label class="checkbox-field"><input type="checkbox" name="show_catalog" checked><span>Enable Catalogs</span></label>
     </div>
-    <p class="hint full-span">Note: Images require the server serving them (FinRelay in Proxied Mode, or Jellyfin in Direct Mode) to be behind an SSL certificate (HTTPS) when accessed from HTTPS clients.</p>
+    <p class="hint full-span">Note: With <strong>Enable Metadata</strong> on, images require the server serving them (FinRelay in Proxied Mode, or Jellyfin in Direct Mode) to be behind an SSL certificate (HTTPS) when accessed from HTTPS clients.</p>
     <div class="form-actions">
       <button type="submit" class="btn btn-primary">Authenticate &amp; Add User</button>
     </div>
@@ -94,6 +94,15 @@
         <div class="url-row">
           <input type="text" readonly value="{{.DirectManifestURL}}" id="direct-manifest-{{.ID}}">
           <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#direct-manifest-{{.ID}}">Copy</button>
+        </div>
+      </div>
+      {{end}}
+      {{if .SeerrManifestURL}}
+      <div class="url-box">
+        <span class="label">Manifest Seerr</span>
+        <div class="url-row">
+          <input type="text" readonly value="{{.SeerrManifestURL}}" id="seerr-manifest-{{.ID}}">
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-target="#seerr-manifest-{{.ID}}">Copy</button>
         </div>
       </div>
       {{end}}

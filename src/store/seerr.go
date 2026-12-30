@@ -259,8 +259,20 @@ func (s *Store) DeleteSeerrServerByJellyfinServerID(ctx context.Context, jfServe
 	return nil
 }
 
-// UpdateUserSeerrSettings updates a user's Seerr request opt-in flag and mapped Seerr numeric user ID.
+// UpdateUserSeerrSettings updates a user's Seerr request opt-in flag and mapped Seerr numeric user ID
+// while preserving the existing seerr_separate_manifest setting.
 func (s *Store) UpdateUserSeerrSettings(ctx context.Context, userID string, enabled bool, seerrUserID *int) error {
+	cur, err := s.GetUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	return s.UpdateUserSeerrOptions(ctx, userID, enabled, seerrUserID, cur.SeerrSeparateManifest)
+}
+
+// UpdateUserSeerrOptions updates a user's Seerr opt-in flag, mapped numeric user ID, and
+// whether Seerr requests are isolated into a dedicated manifest token. When separateManifest
+// is enabled and no Seerr manifest token exists yet, one is generated and encrypted atomically.
+func (s *Store) UpdateUserSeerrOptions(ctx context.Context, userID string, enabled bool, seerrUserID *int, separateManifest bool) error {
 	var uidVal any
 	if seerrUserID != nil {
 		if *seerrUserID <= 0 {
@@ -268,9 +280,50 @@ func (s *Store) UpdateUserSeerrSettings(ctx context.Context, userID string, enab
 		}
 		uidVal = *seerrUserID
 	}
+	nowStr := formatTime(time.Now().UTC())
+	if separateManifest {
+		var existingHash sql.NullString
+		err := s.db.QueryRowContext(ctx,
+			`SELECT seerr_manifest_token_hash FROM users WHERE id = ?`, userID,
+		).Scan(&existingHash)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("check existing seerr manifest token: %w", err)
+		}
+		if !existingHash.Valid || existingHash.String == "" {
+			newToken, err := crypto.GenerateManifestToken()
+			if err != nil {
+				return err
+			}
+			enc, err := s.cipher.Encrypt(newToken)
+			if err != nil {
+				return fmt.Errorf("encrypt seerr manifest token: %w", err)
+			}
+			hash := crypto.HashToken(newToken)
+			res, err := s.db.ExecContext(ctx,
+				`UPDATE users SET seerr_enabled = ?, seerr_user_id = ?, seerr_separate_manifest = ?,
+					seerr_manifest_token_enc = ?, seerr_manifest_token_hash = ?, updated_at = ?
+				 WHERE id = ?`,
+				boolToInt(enabled), uidVal, 1, enc, hash, nowStr, userID,
+			)
+			if err != nil {
+				return fmt.Errorf("update user seerr options: %w", err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("update user seerr options rows: %w", err)
+			}
+			if n == 0 {
+				return ErrNotFound
+			}
+			return nil
+		}
+	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE users SET seerr_enabled = ?, seerr_user_id = ?, updated_at = ? WHERE id = ?`,
-		boolToInt(enabled), uidVal, formatTime(time.Now().UTC()), userID,
+		`UPDATE users SET seerr_enabled = ?, seerr_user_id = ?, seerr_separate_manifest = ?, updated_at = ? WHERE id = ?`,
+		boolToInt(enabled), uidVal, boolToInt(separateManifest), nowStr, userID,
 	)
 	if err != nil {
 		return fmt.Errorf("update user seerr settings: %w", err)
@@ -283,6 +336,36 @@ func (s *Store) UpdateUserSeerrSettings(ctx context.Context, userID string, enab
 		return ErrNotFound
 	}
 	return nil
+}
+
+// RotateUserSeerrManifestToken issues a fresh Seerr-only manifest token without affecting
+// the user's Proxied or Direct FinRelay manifest tokens.
+func (s *Store) RotateUserSeerrManifestToken(ctx context.Context, userID string) (string, error) {
+	newToken, err := crypto.GenerateManifestToken()
+	if err != nil {
+		return "", err
+	}
+	enc, err := s.cipher.Encrypt(newToken)
+	if err != nil {
+		return "", fmt.Errorf("encrypt seerr manifest token: %w", err)
+	}
+	hash := crypto.HashToken(newToken)
+
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE users SET seerr_manifest_token_enc = ?, seerr_manifest_token_hash = ?, updated_at = ? WHERE id = ?`,
+		enc, hash, formatTime(time.Now().UTC()), userID,
+	)
+	if err != nil {
+		return "", fmt.Errorf("rotate user seerr manifest token: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return "", fmt.Errorf("rotate user seerr manifest token rows: %w", err)
+	}
+	if n == 0 {
+		return "", ErrNotFound
+	}
+	return newToken, nil
 }
 
 func (s *Store) scanAndDecryptSeerrServer(row rowScanner) (*SeerrServer, error) {

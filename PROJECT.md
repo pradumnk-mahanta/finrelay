@@ -64,7 +64,7 @@ This document defines the architectural vision, core domain rules, security inva
   - `tmdb:` — TMDb IDs (`tmdb:12345`, `tmdb:12345:season:episode`)
   - `tvdb:` — TVDb IDs (`tvdb:12345:season:episode`)
 - Because stock Jellyfin ignores `AnyProviderIdEquals`, `src/resolver` backs external ID resolution with a cached per-user paginated `Fields=ProviderIds` index (trying `AnyProviderIdEquals` first as a fast path).
-- When `enable_images` is disabled for a user, artwork fields are omitted from catalog/meta/video responses and `/proxy/image/*` returns `404`.
+- Per-user feature toggles control **Enable Metadata** (`enable_meta` — gates the `meta` resource, catalog descriptions/genres/release info/ratings/images, and `/proxy/image/*`), **Enable Subtitles** (`enable_subtitles`), **Enable Search** (`enable_search`), and **Enable Catalogs** (`show_catalog` — shows library rows on Home/Discover; with Search on and Catalogs off, catalogs emit `search` `isRequired: true` and `showInHome: false`). Legacy `enable_images` is kept in sync on UI saves and still honored if explicitly overridden via the JSON API.
 
 ### 2.2 Jellyfin Per-User Authentication
 - Authenticate each user against Jellyfin via `POST /Users/AuthenticateByName`.
@@ -86,7 +86,7 @@ This document defines the architectural vision, core domain rules, security inva
 - Proxy routes are strictly restricted to **Manifest Proxied** tokens (Direct tokens receive `404`) and validate typed Jellyfin identifiers against the user's configured server URL:
   - `GET|HEAD /{token}/proxy/stream/{itemId}/{mediaSourceId}`
   - `GET|HEAD /{token}/proxy/subtitles/{itemId}/{mediaSourceId}/{streamIndex}.{ext}` (`srt`/`vtt` only)
-  - `GET|HEAD /{token}/proxy/image/{itemId}/{imageType}` (`Primary`/`Backdrop`/`Logo`/`Thumb`/`Banner`, `404` when `enable_images` is disabled)
+  - `GET|HEAD /{token}/proxy/image/{itemId}/{imageType}` (`Primary`/`Backdrop`/`Logo`/`Thumb`/`Banner`, `404` when `enable_meta` or `enable_images` is disabled)
 - Video proxy requirements:
   - Constant-memory streaming (`64 KiB` `io.CopyBuffer`; never buffer payloads in memory or on disk).
   - Full HTTP `Range` / `206 Partial Content` / `HEAD` passthrough.
@@ -109,7 +109,7 @@ This document defines the architectural vision, core domain rules, security inva
 See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for the full language comparison, schema details, and phased completion record.
 
 - **Backend:** Go `1.26.0` (stdlib `net/http`, `html/template`, `embed`, `log/slog`).
-- **Persistence:** Pure-Go SQLite (`modernc.org/sqlite v1.64.0`, WAL mode, `foreign_keys=ON`, embedded SQL migrations `001`–`006`).
+- **Persistence:** Pure-Go SQLite (`modernc.org/sqlite v1.64.0`, WAL mode, `foreign_keys=ON`, embedded SQL migrations `001`–`007`).
 - **Crypto:** Stdlib AES-256-GCM + SHA-256 + `golang.org/x/crypto v0.62.0` (`argon2id`).
 - **Admin Dashboard:** Embedded Go `html/template` + vanilla `app.js` / `style.css` + 256×256 `logo.png` via `go:embed` (single static binary, zero Node build stage).
 - **Versioning & CI:** Single root `VERSION` file (`//go:embed VERSION`, starting at `0.1.0`) with multi-arch (`linux/amd64`, `linux/arm64`) GitHub Actions GHCR publishing (`actions/checkout@v6` for SHA-256 Git repos, auto patch bump on `main` pushes/merges).
@@ -120,7 +120,7 @@ See [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) for the full language com
 - `VERSION` — single-source-of-truth SemVer string
 - `src/config/` — `FINRELAY_*` env parsing, validation, log redaction
 - `src/crypto/` — master key handling, `v1:` AES-256-GCM, SHA-256 hashing, `argon2id`, token redaction
-- `src/store/` — SQLite WAL store, migrations `001`–`006`, admin/servers/users/settings/sync/seerr repositories, direct-token backfill
+- `src/store/` — SQLite WAL store, migrations `001`–`007`, admin/servers/users/settings/sync/seerr repositories, direct-token backfill
 - `src/jellyfin/` — per-user Jellyfin client (`UserData` watch-state scan/update), `ProviderIds` index, ISO-639-2/flag formatting, `MediaInfo` parser
 - `src/nuvio/` — Nuvio Supabase Auth + RPC client (rotating refresh tokens, no `p_offset` on progress pull)
 - `src/syncer/` — per-user Nuvio ↔ Jellyfin polled watch-state sync engine (baseline merge, echo suppression, active-playback deferral, single-flight token refresh)
