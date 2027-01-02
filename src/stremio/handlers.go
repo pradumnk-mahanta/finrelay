@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sort"
@@ -38,11 +39,17 @@ type Service struct {
 	resolver           *resolver.Resolver
 	tracker            *playback.Tracker
 	seerr              *seerr.Service
+	logger             *slog.Logger
 	version            string
 	globalDeliveryBase func(ctx context.Context) string
 	catalogSort        func(ctx context.Context) store.CatalogSort
 	isTrustedProxy     func(addr string) bool
 	onUnauthorized     OnUnauthorizedFunc
+}
+
+// SetLogger attaches a structured logger for debug diagnostics (e.g. meta 404 misses).
+func (s *Service) SetLogger(logger *slog.Logger) {
+	s.logger = logger
 }
 
 // SetTracker attaches a playback Tracker used to ingest AIOStreams watch_state v2 push events.
@@ -135,7 +142,14 @@ func (s *Service) BuildManifest(user *store.User, srv *store.JellyfinServer, vie
 	}
 
 	if user.EnableMeta {
-		resources = append(resources, "meta")
+		// Scope meta to native Jellyfin IDs so aggregators like AIOStreams do not call FinRelay
+		// for external tt/tmdb:/tvdb: titles missing from Jellyfin and log 404 warnings.
+		// The /meta/{type}/{id}.json route itself still resolves all prefixes for direct callers.
+		resources = append(resources, ManifestResource{
+			Name:       "meta",
+			Types:      []string{"movie", "series"},
+			IDPrefixes: []string{"jf:"},
+		})
 	}
 	resources = append(resources, "stream")
 	if user.EnableSubtitles {
@@ -285,10 +299,12 @@ func (s *Service) ServeCatalog(w http.ResponseWriter, r *http.Request, user *sto
 // ServeMeta handles /{token}/meta/{type}/{id}.json.
 func (s *Service) ServeMeta(w http.ResponseWriter, r *http.Request, user *store.User, srv *store.JellyfinServer, mediaType, rawID string) {
 	if !user.EnableMeta {
+		s.logMetaMiss(user, mediaType, rawID, "meta_disabled")
 		writeJSON(w, http.StatusNotFound, MetaResponse{Meta: nil})
 		return
 	}
 	if mediaType != "movie" && mediaType != "series" {
+		s.logMetaMiss(user, mediaType, rawID, "unsupported_type")
 		writeJSON(w, http.StatusNotFound, MetaResponse{Meta: nil})
 		return
 	}
@@ -296,6 +312,11 @@ func (s *Service) ServeMeta(w http.ResponseWriter, r *http.Request, user *store.
 	itemID, _, err := s.resolver.Resolve(r.Context(), user, srv, mediaType, rawID)
 	if err != nil {
 		if errors.Is(err, resolver.ErrNotFound) || errors.Is(err, resolver.ErrUnsupportedID) {
+			reason := "not_found"
+			if errors.Is(err, resolver.ErrUnsupportedID) {
+				reason = "unsupported_id"
+			}
+			s.logMetaMiss(user, mediaType, rawID, reason)
 			writeJSON(w, http.StatusNotFound, MetaResponse{Meta: nil})
 			return
 		}
@@ -307,6 +328,7 @@ func (s *Service) ServeMeta(w http.ResponseWriter, r *http.Request, user *store.
 	item, err := s.jf.GetItem(r.Context(), srv.URL, creds, itemID)
 	if err != nil {
 		if errors.Is(err, jellyfin.ErrNotFound) {
+			s.logMetaMiss(user, mediaType, rawID, "jellyfin_not_found")
 			writeJSON(w, http.StatusNotFound, MetaResponse{Meta: nil})
 			return
 		}
@@ -932,6 +954,22 @@ func (s *Service) baseURLs(r *http.Request, user *store.User, srv *store.Jellyfi
 		globalDefault = s.globalDeliveryBase(r.Context())
 	}
 	return ResolveDeliveryBaseURLTrusted(r, user, globalDefault, s.isTrustedProxy), ResolveDirectJellyfinBaseURL(user, srv)
+}
+
+func (s *Service) logMetaMiss(user *store.User, mediaType, rawID, reason string) {
+	if s.logger == nil {
+		return
+	}
+	userID := ""
+	if user != nil {
+		userID = user.ID
+	}
+	s.logger.Debug("meta not found",
+		"user_id", userID,
+		"type", mediaType,
+		"id", rawID,
+		"reason", reason,
+	)
 }
 
 func (s *Service) handleUpstreamError(ctx context.Context, w http.ResponseWriter, user *store.User, err error, _ any) {

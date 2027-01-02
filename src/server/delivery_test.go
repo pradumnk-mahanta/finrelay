@@ -206,6 +206,22 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 		aliceManifest.Catalogs[0].Extra[0].IsRequired {
 		t.Fatalf("unexpected alice manifest: %+v", aliceManifest)
 	}
+	foundMetaObj := false
+	for _, rEntry := range aliceManifest.Resources {
+		if str, ok := rEntry.(string); ok && str == "meta" {
+			t.Fatalf("expected meta resource scoped as object with jf: idPrefix, got plain string: %+v", aliceManifest.Resources)
+		}
+		if obj, ok := rEntry.(map[string]any); ok && obj["name"] == "meta" {
+			foundMetaObj = true
+			rawPrefixes, _ := obj["idPrefixes"].([]any)
+			if len(rawPrefixes) != 1 || rawPrefixes[0] != "jf:" {
+				t.Fatalf("expected meta idPrefixes [\"jf:\"], got %+v", obj["idPrefixes"])
+			}
+		}
+	}
+	if !foundMetaObj {
+		t.Fatalf("expected meta resource object on alice manifest, got %+v", aliceManifest.Resources)
+	}
 
 	// Verify public /logo.png returns a valid PNG for GET and empty body for HEAD, plus HTTPS forwarded logo URL.
 	logoRec := httptest.NewRecorder()
@@ -472,6 +488,9 @@ func TestDeliveryStremioMultiUserIsolation(t *testing.T) {
 		if str, ok := rEntry.(string); ok && str == "meta" {
 			t.Fatalf("expected meta resource omitted when EnableMeta=false: %+v", noMetaManifest.Resources)
 		}
+		if obj, ok := rEntry.(map[string]any); ok && obj["name"] == "meta" {
+			t.Fatalf("expected meta resource object omitted when EnableMeta=false: %+v", noMetaManifest.Resources)
+		}
 	}
 	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+alice.ManifestToken+"/meta/series/tt0903747.json", nil))
@@ -692,5 +711,88 @@ func TestCatalogSortSubtitlesGetItemAndPreferredIDValidation(t *testing.T) {
 	_ = json.Unmarshal(subRec.Body.Bytes(), &subResp)
 	if len(subResp.Subtitles) != 1 || subResp.Subtitles[0].Lang != "jpn" {
 		t.Fatalf("expected only jpn ass subtitle (sub dropped), got %+v", subResp.Subtitles)
+	}
+}
+
+func TestDeliveryMetaNotFoundDebugLog(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	mockJF := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/Items") {
+			_ = json.NewEncoder(w).Encode(jellyfin.ItemsResponse{TotalRecordCount: 0, Items: []jellyfin.Item{}})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer mockJF.Close()
+
+	srv, err := st.CreateServer(ctx, store.ServerInput{Name: "Home", URL: mockJF.URL, IsDefault: true})
+	if err != nil {
+		t.Fatalf("CreateServer: %v", err)
+	}
+	user, err := st.CreateUser(ctx, store.CreateUserInput{
+		ServerID: srv.ID, DisplayName: "Carol", JellyfinUsername: "carol",
+		JellyfinUserID: "u-carol", JellyfinAccessToken: "secret-jf-token",
+		DeliveryMode: store.DeliveryModeProxied, ShowCatalog: true,
+		EnableSearch: true, EnableSubtitles: true, EnableImages: true, Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+
+	jfClient := jellyfin.NewClient("0.1.0-test", mockJF.Client())
+	res := resolver.New(jfClient, resolver.DefaultCacheTTL)
+	mux := NewDeliveryMux(st, jfClient, res, nil, nil, logger, "0.1.0-test")
+
+	cases := []struct {
+		path   string
+		reason string
+	}{
+		{"/meta/movie/tt9999999.json", "not_found"},
+		{"/meta/movie/kitsu:123.json", "unsupported_id"},
+		{"/meta/movie/jf:missing.json", "jellyfin_not_found"},
+		{"/meta/other/tt9999999.json", "unsupported_type"},
+	}
+	for _, tc := range cases {
+		logBuf.Reset()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+user.ManifestToken+tc.path, nil))
+		if rec.Code != http.StatusNotFound || strings.TrimSpace(rec.Body.String()) != `{"meta":null}` {
+			t.Fatalf("GET %s = (%d, %q), want (404, {\"meta\":null})", tc.path, rec.Code, rec.Body.String())
+		}
+		out := logBuf.String()
+		if !strings.Contains(out, `"msg":"meta not found"`) || !strings.Contains(out, `"reason":"`+tc.reason+`"`) {
+			t.Fatalf("GET %s missing expected debug log for reason %q: %s", tc.path, tc.reason, out)
+		}
+		if strings.Contains(out, user.ManifestToken) || strings.Contains(out, "secret-jf-token") {
+			t.Fatalf("GET %s leaked secret in debug log: %s", tc.path, out)
+		}
+	}
+
+	metaFalse := false
+	if _, err := st.UpdateUser(ctx, user.ID, store.UpdateUserInput{
+		DisplayName: user.DisplayName, DeliveryMode: user.DeliveryMode,
+		ShowCatalog: true, EnableSearch: true, EnableSubtitles: true,
+		EnableMeta: &metaFalse, EnableImages: true, Enabled: true,
+	}); err != nil {
+		t.Fatalf("disable meta: %v", err)
+	}
+	logBuf.Reset()
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/"+user.ManifestToken+"/meta/movie/jf:missing.json", nil))
+	if rec.Code != http.StatusNotFound || strings.TrimSpace(rec.Body.String()) != `{"meta":null}` {
+		t.Fatalf("meta disabled GET = (%d, %q)", rec.Code, rec.Body.String())
+	}
+	out := logBuf.String()
+	if !strings.Contains(out, `"reason":"meta_disabled"`) {
+		t.Fatalf("expected meta_disabled debug log, got: %s", out)
+	}
+	if strings.Contains(out, user.ManifestToken) || strings.Contains(out, "secret-jf-token") {
+		t.Fatalf("meta disabled leaked secret in debug log: %s", out)
 	}
 }
