@@ -203,7 +203,7 @@ Token-scoped routes resolve credentials through `DeliveryCache` (`30s` TTL for m
    - `logo`: `{deliveryBase}/logo.png` when served over `https://`; falls back to `https://raw.githubusercontent.com/pradumnk-mahanta/finrelay/main/src/web/static/logo.png` on plain HTTP setups
    - `types`: `["movie", "series"]`
    - `idPrefixes`: `["jf:", "tt", "tmdb:", "tvdb:"]`
-   - `resources`: `["catalog", "meta", "stream"]` (`"catalog"` only if `show_catalog || enable_search`, `"meta"` only if `enable_meta`, plus `"subtitles"` if `enable_subtitles`, plus `watch_state` object resource for `movie`/`series`)
+   - `resources`: `["catalog", "stream"]` (`"catalog"` only if `show_catalog || enable_search`, plus `meta` object resource scoped to `idPrefixes: ["jf:"]` when `enable_meta` is true so AIOStreams does not log `404` warnings on external `tt`/`tmdb:`/`tvdb:` titles absent from Jellyfin, plus `"subtitles"` if `enable_subtitles`, plus `watch_state` object resource for `movie`/`series`)
    - `watchState`: `{ "version": 2, "push": { "events": ["start", "pause", "stop", "played", "unplayed"] } }`
    - `catalogs`: one catalog per accessible Jellyfin `movies`/`tvshows` library view (`id: "finrelay-lib-<viewId>"`, `name: "<viewName>"`, falling back to `finrelay-movies` / `finrelay-series`). Marks `search` `isRequired: true` and `showInHome: false` when `show_catalog` is false and `enable_search` is true (omits `catalog` resource and emits `catalogs: []` when both are false).
 
@@ -215,7 +215,7 @@ Token-scoped routes resolve credentials through `DeliveryCache` (`30s` TTL for m
    - Strips `description`, `genres`, `releaseInfo`, `imdbRating`, and artwork when `enable_meta` is false (keeping minimal `id`, `type`, `name`, `posterShape`). Omits `poster`, `logo`, and `background` when `enable_images` is false.
 
 3. **`GET /{token}/meta/{type}/{id}.json`**
-   - Returns `404` (`{"meta":null}`) immediately when `enable_meta` is false (zero Jellyfin calls).
+   - Returns `404` (`{"meta":null}`) immediately when `enable_meta` is false (zero Jellyfin calls) and logs `404` misses (`meta_disabled`, `unsupported_type`, `not_found`, `unsupported_id`, `jellyfin_not_found`) at `debug` level without secrets.
    - Resolves `jf:`, `tt`, `tmdb:`, or `tvdb:` via `src/resolver`.
    - Populates runtime, release info, rating, genres, cast (up to 12), directors, writers, and artwork (when `enable_images` is true).
    - For `series`, populates `videos` with `<metaID>:<season>:<episode>` (or `jf:<episodeId>` if `metaID` is `jf:`) and episode thumbnails (when `enable_images` is true).

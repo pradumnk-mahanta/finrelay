@@ -168,6 +168,7 @@ func NewDeliveryMuxWithDeps(deps DeliveryDeps) http.Handler {
 		},
 		onUnauthorized,
 	)
+	stremioSvc.SetLogger(logger)
 	stremioSvc.SetCatalogSort(func(ctx context.Context) store.CatalogSort {
 		return cache.GetCatalogSort(ctx, st)
 	})

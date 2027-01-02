@@ -14,7 +14,7 @@ type Manifest struct {
 	WatchState  *WatchStateManifest `json:"watchState,omitempty"`
 }
 
-// ManifestResource represents a resource object declaration in manifest.json (used for watch_state).
+// ManifestResource represents a resource object declaration in manifest.json (used for meta and watch_state).
 type ManifestResource struct {
 	Name       string   `json:"name"`
 	Types      []string `json:"types"`
